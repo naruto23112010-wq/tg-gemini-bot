@@ -236,10 +236,19 @@ an administrator or its privacy mode is off (Telegram docs: bot admins always
 receive all messages). Without that, this feature never sees the messages it is
 meant to react to.
 
+The voice is street, not customer service: short, dismissive, one line. The
+in-joke "لم نفسك عشان مخليش sumo يلمك" is appended by code to roughly one in
+four interventions (never on a harassment case, and the model is forbidden to
+write it itself); "هتشال من الجروب" is the line that carries the actual warning.
+Threats of any kind are filtered out, which is why that joke is code-appended
+rather than model-written.
+
 The red line is enforced twice: in the prompt, and in code. `enforceRedLine()`
-runs on every model reply and swaps the text for a fixed line if it touches
-anyone's family, origin, religion or looks, including Egyptian idioms such as
-"يلعن أبو" and "محدش علمك".
+runs on every model reply and swaps the text for a fixed street line if it
+touches anyone's family, origin, religion, looks or threatens violence,
+including Egyptian idioms such as "يلعن أبو", "محدش علمك", "امك", "متربتش" and
+"شكلك وحش". Street register itself is allowed and wanted: احا، يا علق، يا فاشل،
+يا بتاع، يا مجنون، يا اهبل، يخرب بيتك، بلا قرف، يا ابن الحلال، قلة أدب.
 
 ## Photos (v8)
 
