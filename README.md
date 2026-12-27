@@ -200,15 +200,27 @@ quotes), one dry line back at most if someone mocks him and then he drops it,
 and anything that looks like an attempt to reprogram him is ignored. It holds
 in groups and in private chats alike.
 
-## Standing up for members (v10)
+## Standing up for members (v11)
 
 A message the bot can see that looks like real disrespect towards a member gets
-one short intervention, unasked. A pattern gate in code decides what is even a
-candidate (derogatory address, harassment words, a reply that carries one); the
-model then answers `SILENT` or writes the intervention: one or two hard lines,
-naming what the person did and warning that they will be removed if they carry
-on. Girls in the group are treated as the priority, and Reemas is named in the
-prompt as someone to watch for.
+one short intervention, unasked. Three kinds of candidate:
+
+- **insult** - a derogatory address, harassment words, or a reply carrying one
+- **flirt** - unsolicited personal or appearance comments (يا حلو، يا قمر، شكلك،
+  جسمك، عيونك, and the English equivalents), or pushing to move to private
+- **pester** - the same person addressed three or more times in ten minutes with
+  no answer, or three or more different people piling onto one member
+
+The gate is in code; the model then answers `SILENT` or writes the intervention:
+one or two hard lines, naming what the person did and warning removal if it
+continues. Girls are the priority, and Reemas is named in the prompt as someone
+to watch for.
+
+It is deliberately not a nanny: a compliment inside a two-way conversation is
+dropped by the gate without a model call (reply to the person plus that person
+having replied back), and the model is told to stay silent when two friends are
+clearly joking and when it is unsure. A cold approach by name is the case it
+leans into.
 
 - nothing moderates: no delete, no mute, no ban, no model-chosen action. The
   admin guard is untouched and still requires an explicit admin command that
