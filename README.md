@@ -109,3 +109,21 @@ Safety rules in the matcher, so free text cannot quietly moderate:
 - "شيله" on its own is ambiguous, so it asks which one he means
 - "اسكت يا عم" said to a person does nothing
 - without a replied-to message nothing happens at all
+
+## Trigger words (v4)
+
+No @handle needed. A message counts as addressed to the bot when it starts with
+a vocative: `كارف`, `بوت`, `JB`, with or without `يا` in front, case-insensitive.
+The word must sit at the very start and end at a space or punctuation, so
+"الراجل ده كارف في الشغل" and "هو بوت ولا ايه" and "بوتكس" never trigger it.
+A reply to one of the bot's messages still works as before, and so does an
+@mention. The vocative is stripped before the text reaches the model.
+
+## Stickers (v5)
+
+Small hand-picked list, one sticker per mood emoji, from two public sets
+(UtyaDuck and HotCherry). The bot sends a sticker only when all of these hold:
+the reply contains one of those emoji, the reply is 200 characters or less, and
+that chat has not had a sticker in the last 10 minutes. Serious, long or
+emoji-free answers never get one. If a set disappears or the send fails, the
+text has already gone out and the sticker is simply skipped.
