@@ -1346,10 +1346,10 @@ async function sendVoice(chatId, messageId, mp3) {
 const VOICE_COOLDOWN_MS = 10 * 60 * 1000;
 const voiceAt = new Map();
 
-async function maybeSendVoice(chatId, messageId, text) {
+async function maybeSendVoice(chatId, messageId, text, asked) {
   const now = Date.now();
   if (now - (voiceAt.get(chatId) || 0) < VOICE_COOLDOWN_MS) return false;
-  if (Math.random() > 0.6) return false;
+  if (Math.random() > (asked ? 0.95 : 0.6)) return false;
   const mp3 = await ttsMp3(text);
   if (!mp3) return false;
   const ok = await sendVoice(chatId, messageId, mp3);
@@ -1515,7 +1515,7 @@ async function handleUpdate(update) {
     if (!said) return;   // the reaction was the whole answer
 
     const wantsVoice = /(بصوتك|بصوت|صوتك)/.test(normalizeArabic(text || ''));
-    if ((parsed.voice || wantsVoice) && said.length <= 200 && (await maybeSendVoice(chatId, msg.message_id, said))) return;
+    if ((parsed.voice || wantsVoice) && said.length <= 200 && (await maybeSendVoice(chatId, msg.message_id, said, wantsVoice))) return;
 
     await reply(chatId, msg.message_id, said);
     await maybeSticker(chatId, msg.message_id, said);
