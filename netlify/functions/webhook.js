@@ -1295,7 +1295,7 @@ async function ttsMp3(text) {
         headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
         body: JSON.stringify(body)
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('tts timeout')), 5000))
+      new Promise((_, reject) => setTimeout(() => reject(new Error('tts timeout')), 3500))
     ]);
     if (!res.ok) {
       console.error('tts', res.status, (await res.text()).slice(0, 200));
