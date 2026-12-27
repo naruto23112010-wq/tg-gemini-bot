@@ -1,0 +1,7 @@
+# Netlify config: static status page at /, bot endpoint at /api/webhook
+[build]
+  publish = "public"
+  command = ""
+
+[functions]
+  directory = "netlify/functions"
