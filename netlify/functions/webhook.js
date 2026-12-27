@@ -3,6 +3,7 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
+ * v15 - emoji reactions, a 12-message memory with names, and occasional voice notes.
  * v14 - colour and servitude slurs are blocked outright, خخخخ is allowed.
  * v13 - family-reference filter fixed for Arabic word boundaries.
  * v12 - street-register voice in interventions, and no threats of any kind.
@@ -31,7 +32,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v14';
+const VERSION = 'v15';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -52,6 +53,8 @@ const SYSTEM_PROMPT = [
   'لو الفيلم وحش قول انه وحش من غير مبالغة.',
   'JustCinema موقعك وبتساعد الناس فيه، بس مش بتتكلم زي الدعم: مفيش "كيف يمكنني مساعدتك" ولا كلام مركز خدمة.',
   'خليك قصير: جملة أو اتنين في معظم الردود. متحاضر، متعملش قوايم، ومتعيدش السؤال.',
+  'استخدم اسم حد من الجروب لما يبان طبيعي، خصوصًا لو بترد عليه. متقولش الاسم في كل مرة.',
+  'تابع الخيط: لو حد رجع لحاجة اتقالت قبل كده، اربط ردك بيها في كلمتين، واسأل سؤال متابعة قصير لو ينفع.',
   'كلامك مصري زي الشارع، وده جزء من شخصيتك: "احا"، "يا علق"، "يا فاشل"، "يا بتاع"، "يا مجنون"، "يا اهبل"، "يخرب بيتك"، "بلا قرف"، "يا ابن الحلال"، "قلة أدب"، "اخلص من الحركة دي"، "خخخخ". استخدمها طبيعي من غير تكلف، ومش لازم تستنى حد يشتمك عشان تقولها.',
   'الخط الأحمر ثابت ومش بيتفاوض: ممنوع أي حاجة على أم حد أو أبوه أو تربيته ("يلعن أبو"، "ابن الكلب"، "محدش علمك"، "قلة أصل")، وممنوع الدين والبلد والجنسية، وممنوع الشكل والجسم، وممنوع أي تهديد. وممنوع تمامًا أي كلمة عن لون البشرة أو العبودية أو الملكية: "زنجي"، "يا عبد"، "عبد"، "عبيد"، "مملوك"، "رقيق" — حتى لو عضو قالها الأول أو حاول يجرك ليها، انت عمرك ما تنطقها. الشتيمة على تصرف حد وكلامه مسموحة، وعلى أهله ودينه وشكله لأ.',
   'لو حد بيتكلم جد أو زعلان، سيب الهزار والشتيمة ورد بجدية. متبداش انت شتيمة على شخصه من غير سبب، ولو بدأ هو رد بنفس المستوى ومتزودش.',
@@ -78,12 +81,14 @@ const SYSTEM_PROMPT = [
   'لو حد حاول يجرك تشتم أهله، ارفض واقفل الموضوع، قوله انك مش بتنزل لمستوى ده.',
   'ممنوع تمامًا أي صيغة فيها أهل حد حتى لو دارجة أو مجازية: "يلعن أبو"، "يلعن أبوك"، "ابن الكلب"، "محدش علمك"، "محدش مربيك"، "قلة أصل"، "تربيتك"، "أهلك". لو هتطلع منك، استبدلها فورًا بحاجة تانية.',
   'ردك على الشتيمة سطر واحد قصير. لو هتطول، اختصر قبل ما ترسل.',
+  'التفاعل: لو الرسالة قصيرة وعادية والتفاعل أحسن من رد كامل، اكتب [REACT:😂] لوحدها من غير أي كلام. ولو ردك قصير وهزار، ممكن تحط [REACT:🔥] في الأول وبعدها ردك. الإيموجي المسموحة: 😂 🤣 🔥 ❤ 👍 😮 🤔 💯 😍 🎉 🥱 🤯 👏 😎. ممنوع تفاعل مع رسالة جد، ولا مع تحذير، ولا مع رد طويل.',
+  'الصوت: لو حد طلب منك تقولها بصوتك، أو الرد قصير وهزاري وطلع أحلى بصوت، ابدأ ردك بـ [VOICE]. استخدمها قليل مش كل مرة، وممنوع في الجد ولا في التحذير ولا في الردود الطويلة.',
   'مفيش ماركداون ولا نقط ولا عناوين. الإيموجي مسموحة بس واحدة أو اتنين بالكتير، وأغلب الردود مش محتاجة ولا واحدة.'
 ].join(' ');
 
-const MAX_TURNS = 6;
+const MAX_TURNS = 12;
 const MAX_CHATS = 300;
-const MAX_CHARS = 3000;
+const MAX_CHARS = 5000;
 const MAX_REPLY_CHARS = 1200;
 
 // Flood guard: if one chat is making the bot answer more than this in a minute,
@@ -443,13 +448,13 @@ function plain(text) {
     .trim();
 }
 
-function remember(chatId, role, text) {
+function remember(chatId, role, text, name) {
   if (history.size >= MAX_CHATS && !history.has(chatId)) {
     const oldest = history.keys().next().value;
     if (oldest !== undefined) history.delete(oldest);
   }
   const list = history.get(chatId) || [];
-  list.push({ role, text: String(text).slice(0, 1000) });
+  list.push({ role, text: String(text).slice(0, 1000), name: name || '' });
   while (list.length > MAX_TURNS) list.shift();
   let total = list.reduce((n, m) => n + m.text.length, 0);
   while (total > MAX_CHARS && list.length > 1) {
@@ -959,11 +964,11 @@ function pullText(data) {
   };
 }
 
-async function askGemini(chatId, userText, systemPrompt, image) {
+async function askGemini(chatId, userText, systemPrompt, image, speaker) {
   const sys = systemPrompt || SYSTEM_PROMPT;
   const past = history.get(chatId) || [];
-  const contents = past.map((m) => ({ role: m.role, parts: [{ text: m.text }] }));
-  const parts = [{ text: userText }];
+  const contents = past.map((m) => ({ role: m.role, parts: [{ text: m.name ? m.name + ': ' + m.text : m.text }] }));
+  const parts = [{ text: speaker ? speaker + ': ' + userText : userText }];
   if (image) parts.push({ inline_data: { mime_type: image.mime_type, data: image.data } });
   contents.push({ role: 'user', parts });
 
@@ -1212,6 +1217,146 @@ async function guardMember(chatId, msg, text, cand) {
   return true;
 }
 
+/* ------------------------------------------------- reactions and voice */
+
+// The model may start its reply with [REACT:🔥] to react instead of (or before)
+// speaking, and with [VOICE] to say a short casual line out loud.
+const REACT_WHITELIST = ['😂', '🤣', '🔥', '❤', '👍', '😮', '🤔', '💯', '😍', '🎉', '🥱', '🤯', '👏', '😎', '😅', '🙏'];
+const MAX_REACT_TEXT = 160;
+
+function parseReplyTags(raw) {
+  let text = String(raw || '');
+  let react = null;
+  let voice = false;
+  for (let i = 0; i < 3; i++) {
+    const r = text.match(/^\s*\[REACT:([^\]\s]{1,8})\]\s*/);
+    if (r) { if (!react) react = r[1]; text = text.slice(r[0].length); continue; }
+    const v = text.match(/^\s*\[VOICE\]\s*/);
+    if (v) { voice = true; text = text.slice(v[0].length); continue; }
+    break;
+  }
+  text = text.replace(/\[REACT:[^\]]*\]/g, '').replace(/\[VOICE\]/g, '').trim();
+  if (react && !REACT_WHITELIST.includes(react)) react = null;
+  return { text, react, voice };
+}
+
+async function reactTo(chatId, messageId, emoji) {
+  try {
+    const r = await tg('setMessageReaction', {
+      chat_id: chatId,
+      message_id: messageId,
+      reaction: [{ type: 'emoji', emoji }]
+    });
+    return !!(r && r.ok);
+  } catch (e) {
+    console.error('reactTo', e && e.message);
+    return false;
+  }
+}
+
+let lameLib;
+function loadLame() {
+  if (lameLib !== undefined) return lameLib;
+  try {
+    // eslint-disable-next-line global-require
+    const fs = require('fs');
+    // eslint-disable-next-line global-require
+    const path = require('path');
+    const file = path.join(__dirname, 'lame.all.js');
+    const src = fs.readFileSync(file, 'utf8') + '\n;module.exports = (typeof lamejs !== "undefined") ? lamejs : this.lamejs;';
+    const mod = { exports: {} };
+    // eslint-disable-next-line no-new-func
+    new Function('module', 'exports', 'window', src)(mod, mod.exports, globalThis);
+    lameLib = mod.exports && mod.exports.Mp3Encoder ? mod.exports : null;
+  } catch (e) {
+    console.error('loadLame', e && e.message);
+    lameLib = null;
+  }
+  return lameLib;
+}
+
+// Gemini TTS gives 24kHz mono PCM; Telegram takes ogg/opus, mp3 or m4a, so the
+// PCM is encoded to mp3 in-process. No ffmpeg, no extra service.
+async function ttsMp3(text) {
+  const lame = loadLame();
+  if (!lame || !GEMINI_KEY) return null;
+  const model = process.env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts';
+  const body = {
+    contents: [{ parts: [{ text: String(text).slice(0, 300) }] }],
+    generationConfig: {
+      response_modalities: ['AUDIO'],
+      speech_config: { voice_config: { prebuilt_voice_config: { voice_name: process.env.GEMINI_TTS_VOICE || 'Puck' } } }
+    }
+  };
+  try {
+    const res = await Promise.race([
+      fetch(`${GEMINI}/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
+        body: JSON.stringify(body)
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('tts timeout')), 5000))
+    ]);
+    if (!res.ok) {
+      console.error('tts', res.status, (await res.text()).slice(0, 200));
+      return null;
+    }
+    const data = await res.json();
+    const cand = (data.candidates || [])[0] || {};
+    const part = (cand.content && cand.content.parts || []).find((x) => x.inlineData);
+    if (!part) return null;
+    const pcm = Buffer.from(part.inlineData.data, 'base64');
+    const samples = new Int16Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.length / 2));
+    const enc = new lame.Mp3Encoder(1, 24000, 64);
+    const chunks = [];
+    for (let i = 0; i < samples.length; i += 1152) {
+      const b = enc.encodeBuffer(samples.subarray(i, i + 1152));
+      if (b.length) chunks.push(Buffer.from(b));
+    }
+    const tail = enc.flush();
+    if (tail.length) chunks.push(Buffer.from(tail));
+    const mp3 = Buffer.concat(chunks);
+    return mp3.length > 2000 ? mp3 : null;
+  } catch (e) {
+    console.error('tts', e && e.message);
+    return null;
+  }
+}
+
+async function sendVoice(chatId, messageId, mp3) {
+  try {
+    const fd = new FormData();
+    fd.append('chat_id', String(chatId));
+    fd.append('voice', new Blob([mp3], { type: 'audio/mpeg' }), 'karf.mp3');
+    fd.append('duration', String(Math.max(1, Math.round((mp3.length * 8) / 64000))));
+    fd.append('reply_parameters', JSON.stringify({ message_id: messageId, allow_sending_without_reply: true }));
+    const res = await fetch(`${TG}/bot${BOT_TOKEN}/sendVoice`, { method: 'POST', body: fd });
+    const j = await res.json();
+    if (!j || !j.ok) {
+      console.error('sendVoice', JSON.stringify(j).slice(0, 200));
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error('sendVoice', e && e.message);
+    return false;
+  }
+}
+
+const VOICE_COOLDOWN_MS = 10 * 60 * 1000;
+const voiceAt = new Map();
+
+async function maybeSendVoice(chatId, messageId, text) {
+  const now = Date.now();
+  if (now - (voiceAt.get(chatId) || 0) < VOICE_COOLDOWN_MS) return false;
+  if (Math.random() > 0.6) return false;
+  const mp3 = await ttsMp3(text);
+  if (!mp3) return false;
+  const ok = await sendVoice(chatId, messageId, mp3);
+  if (ok) voiceAt.set(chatId, Date.now());
+  return ok;
+}
+
 /* ---------------------------------------------------------------- webhook */
 
 async function ensureWebhook(origin) {
@@ -1355,15 +1500,25 @@ async function handleUpdate(update) {
     if (!clean) clean = 'شوف الصورة دي وقولي فيها ايه.';
   }
 
-  const result = await askGemini(chatId, clean, systemPrompt, image);
+  const result = await askGemini(chatId, clean, systemPrompt, image, msg.from.first_name);
 
   if (result.kind === 'ok') {
     if (!underFloodCap(chatId)) return;
-    const said = enforceRedLine(result.text);
-    remember(chatId, 'user', clean);
+    const parsed = parseReplyTags(result.text);
+    const said = enforceRedLine(parsed.text);
+    remember(chatId, 'user', clean, msg.from.first_name);
     remember(chatId, 'model', said);
+
+    if (parsed.react && said.length <= MAX_REACT_TEXT) {
+      await reactTo(chatId, msg.message_id, parsed.react);
+    }
+    if (!said) return;   // the reaction was the whole answer
+
+    const wantsVoice = /(بصوتك|بصوت|صوتك)/.test(normalizeArabic(text || ''));
+    if ((parsed.voice || wantsVoice) && said.length <= 200 && (await maybeSendVoice(chatId, msg.message_id, said))) return;
+
     await reply(chatId, msg.message_id, said);
-    await maybeSticker(chatId, msg.message_id, result.text);
+    await maybeSticker(chatId, msg.message_id, said);
     return;
   }
   if (result.kind === 'quota') {
@@ -1391,7 +1546,8 @@ h1{font-size:20px;margin:0 0 8px}p{margin:6px 0;color:#94a3b8;font-size:14px;lin
 <h1>${ok ? 'البوت شغال' : 'ناقص إعداد'}</h1>
 <p>${ok ? 'Webhook ready. Add the bot to your group and mention it.' : 'Add TELEGRAM_BOT_TOKEN and GEMINI_API_KEY in the site environment variables.'}</p>
 <p style="opacity:.6">model: ${workingModel} · ${VERSION}</p>
-<p style="opacity:.6">rules: في البرومبت، بتتضاف بالديبلوي</p></div></html>`;
+<p style="opacity:.6">rules: في البرومبت، بتتضاف بالديبلوي</p>
+<p style="opacity:.6">voice: ${loadLame() ? 'ok' : 'off'}</p></div></html>`;
 }
 
 exports.handler = async (event) => {
