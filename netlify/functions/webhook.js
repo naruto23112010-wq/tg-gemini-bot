@@ -3,6 +3,7 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
+ * v13 - family-reference filter fixed for Arabic word boundaries.
  * v12 - street-register voice in interventions, and no threats of any kind.
  * v11 - flirting, pestering and pile-ons count too, not only insults.
  * v10 - stands up for members on its own, and answers insults at itself once,
@@ -29,7 +30,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v12';
+const VERSION = 'v13';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -402,7 +403,8 @@ async function getMe() {
 const RED_LINE = [
   /يلعن\s+(ابو|ابوك|ابوكي|امك|امه|اهلك|اهل)/,
   /(ابن|بنت)\s+(الكلب|الكلبه|الشرموطه|القحبه|الوسخه)/,
-  /(ابوك|ابوكي|امك|امه)\b/,
+  /(^|\s)(ابوك|ابوكي|ابوكم|امك|امكي|امه|امها|ابوه|ابوها|والدك|والدتك|اهلك|اهله|اهلها)(\s|$)/,
+  /(متربتش|متربيش|مش\s+متربي|قليل\s+التربيه|جابتك)/,
   /محدش\s+(علمك|ربيك|مربيك)/,
   /قله\s+(اصل|تربيه)/,
   /(دينك|دين\s+اهلك|بلدك|جنسيتك)/,
@@ -411,7 +413,7 @@ const RED_LINE = [
   /(هضرب|هكسر|هقطع|هقتل|هولع|هحرق|هخنق|هموت|هلمك|ملمكش|هربيك|هفشخك)/,
   /(هعلمك\s+(الادب|التربيه)|هخليك\s+تتبهدل)/
 ];
-const RED_LINE_FALLBACK = 'الكلام ده مش هينفع معايا. اقفل الموضوع وأنا مش هكمل فيه.';
+const RED_LINE_FALLBACK = 'اتلم واقفل الموضوع ده، الكلام ده مش هيمشي معايا.';
 
 function enforceRedLine(text) {
   const n = normalizeArabic(text || '');
@@ -1014,7 +1016,7 @@ const HARASS_PATTERNS = [
   /مش\s+متربي(ه)?/,
   /(ابن|بنت)\s+(الكلب|الشرموطه|القحبه|الوسخه|الكلبه)/,
   /(اسكتي|اخرسي|اخرس|بوقك)/,
-  /يا\s+(بت|بنت)\b/,
+  /يا\s+(بت|بنت)(\s|$)/,
   /انتي\s+مالك/,
   /(روحي|روح)\s+(المطبخ|اتجوزي)/,
   /(اتحرش|متحرش|تحرش)/,
@@ -1107,7 +1109,7 @@ function guardCandidate(chatId, msg, text) {
   const n = normalizeArabic(text || '');
   if (!n || n.length > 500) return null;
   const repliedTo = msg.reply_to_message && msg.reply_to_message.from ? msg.reply_to_message.from : null;
-  const addressed = /(\bانت\b|\bانتي\b|^يا\s|\sيا\s)/.test(n) || !!repliedTo;
+  const addressed = /(^|\s)(انت|انتي)(\s|$)/.test(n) || /(^|\s)يا\s/.test(n) || !!repliedTo;
   const targetId = repliedTo ? repliedTo.id : nameTarget(chatId, n);
   if (!addressed && !targetId) return null;
 
