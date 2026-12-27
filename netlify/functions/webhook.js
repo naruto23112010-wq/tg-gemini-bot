@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v20';
+const VERSION = 'v21';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -981,12 +981,46 @@ async function generate(model, contents, systemText) {
 function pullText(data) {
   const cand = data && data.candidates && data.candidates[0];
   const parts = (cand && cand.content && cand.content.parts) || [];
-  const text = parts.map((p) => p.text).filter(Boolean).join('').trim();
+  // Gemma 4 answers with a reasoning part first; only the plain parts are the reply.
+  const text = parts.filter((p) => !p.thought).map((p) => p.text).filter(Boolean).join('').trim();
   return {
     text,
     finish: cand && cand.finishReason,
     blocked: data && data.promptFeedback && data.promptFeedback.blockReason
   };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The free tier counts requests per model per day, so a daily cap on one model says
+// nothing about the others. The error body names the metric; a per-minute burst is
+// the one that clears on its own in seconds.
+function quotaIsDaily(res) {
+  const s = JSON.stringify((res && res.data) || {});
+  return /per\s*day|perday|daily/i.test(s);
+}
+
+// Gemma 4 is the last resort when every Gemini model is out of quota for the day.
+// It is free on the same key and quiet to the user: they just get an answer.
+const GEMMA_MODEL = 'gemma-4-26b-a4b-it';
+
+async function askGemma(contents, systemText, deadline) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (Date.now() > deadline) return null;
+    let res = await generate(GEMMA_MODEL, contents, systemText);
+    if (res.status === 400 && /system/i.test(JSON.stringify(res.data || {}))) {
+      res = await generate(GEMMA_MODEL, contents, null);
+    }
+    if (res.status === 200) {
+      const out = pullText(res.data);
+      return out.text || null;
+    }
+    if (res.status === 429 && quotaIsDaily(res)) return null;   // Gemma has its own daily cap
+    if (res.status === 404 || res.status === 400) return null;
+    // 503 "high demand" comes and goes; one short wait is worth it
+    await sleep(1200);
+  }
+  return null;
 }
 
 async function askGemini(chatId, userText, systemPrompt, image, speaker) {
@@ -998,6 +1032,7 @@ async function askGemini(chatId, userText, systemPrompt, image, speaker) {
   contents.push({ role: 'user', parts });
 
   const order = [workingModel, ...FALLBACK_MODELS.filter((m) => m !== workingModel)];
+  const deadline = Date.now() + 25000;
 
   for (const model of order) {
     let res = await generate(model, contents, sys);
@@ -1009,9 +1044,15 @@ async function askGemini(chatId, userText, systemPrompt, image, speaker) {
       res = await generate(model, inline, null);
     }
 
-    if (res.status === 429) return { kind: 'quota' };
+    // a burst clears in seconds, so it is worth one short wait before moving on
+    if (res.status === 429 && !quotaIsDaily(res) && Date.now() < deadline) {
+      await sleep(1500);
+      res = await generate(model, contents, sys);
+    }
+
+    if (res.status === 429) continue;   // out of quota on this model, try the next one
     if (res.status === 404) continue;
-    if (res.status >= 500) return { kind: 'error' };
+    if (res.status >= 500) continue;
     if (res.status >= 400) {
       console.error('gemini', model, res.status, JSON.stringify(res.data || {}).slice(0, 400));
       continue;
@@ -1025,22 +1066,25 @@ async function askGemini(chatId, userText, systemPrompt, image, speaker) {
     workingModel = model;
     return { kind: 'ok', text: out.text };
   }
-  return { kind: 'error' };
+
+  const viaGemma = await askGemma(contents, sys, deadline);
+  if (viaGemma) return { kind: 'ok', text: viaGemma };
+  return { kind: 'quota' };
 }
 
 async function askGeminiIsolated(systemPrompt, userText) {
   const contents = [{ role: 'user', parts: [{ text: userText }] }];
   const order = [workingModel, ...FALLBACK_MODELS.filter((m) => m !== workingModel)];
+  const deadline = Date.now() + 25000;
   for (const model of order) {
     const res = await generate(model, contents, systemPrompt);
-    if (res.status === 429) return null;
-    if (res.status === 404 || res.status >= 400) continue;
+    if (res.status === 429 || res.status === 404 || res.status >= 400) continue;
     const out = pullText(res.data);
-    if (!out.text) return null;
+    if (!out.text) continue;
     workingModel = model;
     return out.text;
   }
-  return null;
+  return askGemma(contents, systemPrompt, deadline);
 }
 
 /* ------------------------------------------------ standing up for members */
