@@ -617,7 +617,7 @@ async function handleRuleCommand(ctx) {
 
   const rules = await loadRules(chatId);
   if (rules === null) {
-    await reply(chatId, msg.message_id, 'التخزين مش شغال عندي دلوقتي، مش هقدر أحفظ أو أقرا القواعد.');
+    await reply(chatId, msg.message_id, RULES_OFF_LINE);
     return;
   }
 
