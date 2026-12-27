@@ -247,8 +247,15 @@ The red line is enforced twice: in the prompt, and in code. `enforceRedLine()`
 runs on every model reply and swaps the text for a fixed street line if it
 touches anyone's family, origin, religion, looks or threatens violence,
 including Egyptian idioms such as "يلعن أبو", "محدش علمك", "امك", "متربتش" and
-"شكلك وحش". Street register itself is allowed and wanted: احا، يا علق، يا فاشل،
+"شكلك". Street register itself is allowed and wanted: احا، خخخخ، يا علق، يا فاشل،
 يا بتاع، يا مجنون، يا اهبل، يخرب بيتك، بلا قرف، يا ابن الحلال، قلة أدب.
+
+Colour and servitude slurs (زنجي، يا عبد، عبد، عبيد، مملوك، رقيق) are blocked
+outright, in the prompt and in the filter, with a name exception so عبد الله and
+عبد الرحمن still pass. If a member uses one in the group the bot answers with a
+fixed line and no model call at all: "بطل الكلام ده على طول. الكلام ده مش بيمشي
+هنا، ولو كملت هتشال من الجروب." That is deliberate: the model does not get a
+vote on those words.
 
 ## Photos (v8)
 
