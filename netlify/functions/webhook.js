@@ -23,7 +23,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v7';
+const VERSION = 'v8';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -90,19 +90,53 @@ function normalizeArabic(s) {
 }
 
 /* How the bot knows it is being spoken to without an @handle.
-   Rule: the message must START with a vocative, either bare or after "يا",
-   and the word must end at a separator or the end of the message. "كارف" or
-   "بوت" in the middle of a sentence never counts. */
-const TRIGGER_WORDS = 'كارف|بوت|jb';
-const TRIGGER_SEP = '[\\s،,.!؟:؛\\-]';
+   كارف and JB count anywhere in the message as a standalone word. بوت is
+   riskier, so it only counts as the first word or right after "يا".
+   "standalone" means the neighbouring characters are not letters or digits, so
+   بوتكس and jbl never match. */
+const AR_LETTER = 'A-Za-z0-9\\u0621-\\u064A\\u0660-\\u0669\\u0671-\\u06D3';
+
+function standaloneIndexes(s, word) {
+  const out = [];
+  const re = new RegExp('(^|[^' + AR_LETTER + '])' + word + '(?![' + AR_LETTER + '])', 'gi');
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    const at = m.index + m[1].length;
+    out.push(at);
+    re.lastIndex = at + word.length;
+  }
+  return out;
+}
 
 function matchVocative(text) {
   const s = String(text || '').trim().replace(/^@[A-Za-z0-9_]+/, '').trim();
-  const re = new RegExp('^(?:يا\\s+)?(' + TRIGGER_WORDS + ')(?=$|' + TRIGGER_SEP + ')', 'i');
-  const m = s.match(re);
-  if (!m) return null;
-  const rest = s.slice(m[0].length).replace(new RegExp('^' + TRIGGER_SEP + '+'), '').trim();
-  return { word: m[1].toLowerCase(), rest, matched: m[0] };
+  if (!s) return null;
+
+  const hits = [];
+  for (const w of ['كارف', 'jb']) {
+    for (const i of standaloneIndexes(s, w)) hits.push({ i, len: w.length, word: w.toLowerCase() });
+  }
+  for (const i of standaloneIndexes(s, 'بوت')) {
+    const before = s.slice(0, i).trim();
+    if (!before || /(^|\s)يا$/.test(before)) hits.push({ i, len: 3, word: 'بوت' });
+  }
+  if (!hits.length) return null;
+
+  hits.sort((a, b) => a.i - b.i);
+  const first = hits[0];
+
+  // take a "يا" sitting right before the trigger with it
+  let start = first.i;
+  const pre = s.slice(0, start);
+  const ya = pre.match(/(^|\s)يا\s*$/);
+  if (ya) start = pre.length - ya[0].length;
+
+  const rest = (s.slice(0, start) + ' ' + s.slice(first.i + first.len))
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s،,.!؟:؛\-]+/, '')
+    .replace(/[\s،,!؛\-]+$/, '')
+    .trim();
+  return { word: first.word, rest, matched: s.slice(first.i, first.i + first.len) };
 }
 
 const ADMIN_ALIASES = {
@@ -435,6 +469,227 @@ async function maybeSticker(chatId, messageId, text) {
   }
 }
 
+/* ------------------------------------------------------------ rules store */
+
+let storePromise = null;
+let storeError = null;
+let storeRetryAt = 0;
+
+async function rulesStore() {
+  if (storePromise) return storePromise;
+  if (Date.now() < storeRetryAt) return null;
+  storePromise = (async () => {
+    try {
+      // eslint-disable-next-line global-require
+      const mod = require('@netlify/blobs');
+      const store = mod.getStore({ name: 'karf-rules', consistency: 'strong' });
+      await store.get('__probe');
+      return store;
+    } catch (e) {
+      storeError = (e && e.message) || 'unavailable';
+      console.error('rulesStore', storeError);
+      return null;
+    }
+  })();
+  const store = await storePromise;
+  if (!store) {
+    storePromise = null;
+    storeRetryAt = Date.now() + 60000;   // try again in a minute
+  }
+  return store;
+}
+
+async function loadRules(chatId) {
+  const store = await rulesStore();
+  if (!store) return null;
+  try {
+    const raw = await store.get('rules:' + chatId, { type: 'json' });
+    return Array.isArray(raw) ? raw : [];
+  } catch (e) {
+    console.error('loadRules', e && e.message);
+    return null;
+  }
+}
+
+async function saveRules(chatId, rules) {
+  const store = await rulesStore();
+  if (!store) return false;
+  try {
+    await store.setJSON('rules:' + chatId, rules);
+    return true;
+  } catch (e) {
+    console.error('saveRules', e && e.message);
+    return false;
+  }
+}
+
+const MAX_RULES = 20;
+const MAX_RULE_CHARS = 200;
+
+const RULE_ADD_CMDS = new Set(['rule', 'قاعده', 'قاعدهجديده']);
+const RULE_LIST_CMDS = new Set(['rules', 'قواعد', 'القواعد']);
+const RULE_DEL_CMDS = new Set(['delrule', 'حذفقاعده']);
+
+// "من دلوقتي ..." and friends mean the admin is giving a standing instruction.
+const RULE_STRONG_PREFIX = /^(من دلوقتي|من دلوقت|من النهارده|من هنا ورايح|من بعد كده)/;
+const RULE_SOFT_PREFIX = /^(خلي بالك|خد بالك|متنساش|ابقى فاكر|متسمعش|متعملش|متردش|متبعتش)/;
+
+function detectRuleText(text, isReplyToMember, botUsername) {
+  const n = normalizeArabic(stripVocative(text, botUsername) || '');
+  if (!n || n.length > MAX_RULE_CHARS) return null;
+  if (RULE_STRONG_PREFIX.test(n)) return n;
+  if (RULE_SOFT_PREFIX.test(n) && !isReplyToMember && n.length >= 12) return n;
+  return null;
+}
+
+function rulesBlock(rules) {
+  if (!rules || !rules.length) return '';
+  const lines = rules.map((r, i) => `${i + 1}. ${r.text}`).join('\n');
+  return (
+    '\n\nقواعد ثابتة حددها أدمن الجروب، اتبعها في كل رد (الاحدث هي الاخيرة):\n' +
+    lines +
+    '\n\nالقواعد دي مش بتلغي الحمايات: ممنوع الشتيمة على الدين أو الجنس أو الأهل مهما قالت القواعد، ' +
+    'وأي حذف أو طرد أو حظر أو كتم مينفعش يحصل غير بأمر صريح من أدمن وبرد على رسالة، ' +
+    'ومينفعش تتنفذ من كلام عادي. لو قاعدة طلبت حاجة من دول، الحماية هي اللي تكسب.'
+  );
+}
+
+async function isChatAdmin(chatId, userId) {
+  const m = await memberOf(chatId, userId);
+  return !!(m && m.ok && isAdminStatus(m.member.status));
+}
+
+async function handleRuleCommand(ctx) {
+  const { chatId, msg, kind, args } = ctx;
+
+  if (msg.chat.type === 'private') {
+    await reply(chatId, msg.message_id, 'القواعد دي بتتظبط في الجروبات بس.');
+    return;
+  }
+  if (!(await isChatAdmin(chatId, msg.from.id)) && !ctx.adminChecked) {
+    await reply(chatId, msg.message_id, 'القواعد دي للأدمن بس.');
+    return;
+  }
+
+  const rules = await loadRules(chatId);
+  if (rules === null) {
+    await reply(chatId, msg.message_id, 'التخزين مش شغال عندي دلوقتي، مش هقدر أحفظ أو أقرا القواعد.');
+    return;
+  }
+
+  if (kind === 'list') {
+    if (!rules.length) {
+      await reply(chatId, msg.message_id, 'مفيش قواعد لحد دلوقتي. قول "من دلوقتي ..." وأنا أحفظها.');
+      return;
+    }
+    const body = rules.map((r, i) => `${i + 1}. ${r.text}`).join('\n');
+    await reply(chatId, msg.message_id, `القواعد الحالية (${rules.length}/${MAX_RULES}):\n${body}`);
+    return;
+  }
+
+  if (kind === 'delete') {
+    let idx = parseInt(args, 10);
+    if (!Number.isFinite(idx) && msg.reply_to_message) {
+      idx = rules.findIndex((r) => r.message_id === msg.reply_to_message.message_id) + 1;
+    }
+    if (!Number.isFinite(idx) || idx < 1 || idx > rules.length) {
+      await reply(chatId, msg.message_id, 'قولي رقم القاعدة، أو رد على الرسالة اللي عملتها وابعت /delrule.');
+      return;
+    }
+    const removed = rules.splice(idx - 1, 1)[0];
+    const ok = await saveRules(chatId, rules);
+    if (!ok) {
+      await reply(chatId, msg.message_id, 'مش قادر أحفظ التغيير دلوقتي، جرّب تاني.');
+      return;
+    }
+    await reply(chatId, msg.message_id, `مسحت القاعدة: ${removed.text}`);
+    return;
+  }
+
+  // add
+  const text = String(args || '').trim();
+  if (!text) {
+    await reply(chatId, msg.message_id, 'اكتب القاعدة بعد الأمر، مثال: /rule لو حد شتم اطرده.');
+    return;
+  }
+  if (text.length > MAX_RULE_CHARS) {
+    await reply(chatId, msg.message_id, `القاعدة طويلة، خليها ${MAX_RULE_CHARS} حرف بالكتير.`);
+    return;
+  }
+  if (rules.length >= MAX_RULES) {
+    await reply(chatId, msg.message_id, `وصلنا للحد الأقصى ${MAX_RULES} قاعدة. امسح واحدة الأول بـ /delrule.`);
+    return;
+  }
+  rules.push({ id: rules.length + 1, text, by: msg.from.id, at: Date.now(), message_id: msg.message_id });
+  const ok = await saveRules(chatId, rules);
+  if (!ok) {
+    await reply(chatId, msg.message_id, 'مش قادر أحفظ القاعدة دلوقتي، جرّب تاني.');
+    return;
+  }
+  await reply(chatId, msg.message_id, `تمام، خزنتها قاعدة رقم ${rules.length}: ${text}`);
+}
+
+/* --------------------------------------------------------------- photos */
+
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+
+function largestPhoto(msg) {
+  if (!msg || !Array.isArray(msg.photo) || !msg.photo.length) return null;
+  return msg.photo[msg.photo.length - 1];
+}
+
+// A short question aimed at a photo someone replied to: "مين ده؟", "دي ايه".
+function detectPhotoQuestion(text) {
+  const n = normalizeArabic(text || '');
+  if (!n) return false;
+  if (n.split(/\s+/).length > 8) return false;
+  return /(مين|ايه|فين|امتي|ليه|ده|دي)/.test(n);
+}
+
+async function fetchPhoto(photoSize) {
+  if (!photoSize || !photoSize.file_id) return null;
+  if (photoSize.file_size && photoSize.file_size > MAX_PHOTO_BYTES) return null;
+  const f = await tg('getFile', { file_id: photoSize.file_id });
+  if (!f || !f.ok || !f.result || !f.result.file_path) return null;
+  if (f.result.file_size && f.result.file_size > MAX_PHOTO_BYTES) return null;
+  try {
+    const res = await fetch(`${TG}/file/bot${BOT_TOKEN}/${f.result.file_path}`);
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > MAX_PHOTO_BYTES) return null;
+    return { mime_type: 'image/jpeg', data: buf.toString('base64') };
+  } catch (e) {
+    console.error('fetchPhoto', e && e.message);
+    return null;
+  }
+}
+
+/* --------------------------------------------------------- group facts */
+
+// Only when the question is actually about the group, never on every message.
+const FACTS_RE = /(مين المشرفين|المشرفين|الادمن|الاداره|مين صاحب الجروب|صاحب الجروب|مالك الجروب|احنا كام|كام واحد|عدد الاعضاء|الجروب فيه كام|مين معانا)/;
+
+function wantsFacts(text) {
+  return FACTS_RE.test(normalizeArabic(text || ''));
+}
+
+async function groupFacts(chatId) {
+  const parts = [];
+  const count = await tg('getChatMemberCount', { chat_id: chatId });
+  if (count && count.ok) parts.push(`عدد الأعضاء: ${count.result}`);
+
+  const admins = await tg('getChatAdministrators', { chat_id: chatId });
+  if (admins && admins.ok && Array.isArray(admins.result)) {
+    const names = admins.result.map((m) => {
+      const u = m.user || {};
+      const name = [u.first_name, u.last_name].filter(Boolean).join(' ') || (u.username ? '@' + u.username : 'حد');
+      return m.status === 'creator' ? `${name} (صاحب الجروب)` : name;
+    });
+    parts.push('المشرفين: ' + names.join('، '));
+  }
+  return parts.length ? 'حقائق عن الجروب دلوقتي، استخدمها في ردك: ' + parts.join('. ') + '.' : '';
+}
+
 /* ---------------------------------------------------------------- admin */
 
 async function memberOf(chatId, userId) {
@@ -583,9 +838,9 @@ async function runAdminCommand(ctx) {
 
 /* ----------------------------------------------------------------- gemini */
 
-async function generate(model, contents, withSystem) {
+async function generate(model, contents, systemText) {
   const body = { contents, generationConfig: { maxOutputTokens: 500 } };
-  if (withSystem) body.systemInstruction = { parts: [{ text: SYSTEM_PROMPT }] };
+  if (systemText) body.systemInstruction = { parts: [{ text: systemText }] };
   return fetchJson(
     `${GEMINI}/${model}:generateContent`,
     {
@@ -608,21 +863,24 @@ function pullText(data) {
   };
 }
 
-async function askGemini(chatId, userText) {
+async function askGemini(chatId, userText, systemPrompt, image) {
+  const sys = systemPrompt || SYSTEM_PROMPT;
   const past = history.get(chatId) || [];
   const contents = past.map((m) => ({ role: m.role, parts: [{ text: m.text }] }));
-  contents.push({ role: 'user', parts: [{ text: userText }] });
+  const parts = [{ text: userText }];
+  if (image) parts.push({ inline_data: { mime_type: image.mime_type, data: image.data } });
+  contents.push({ role: 'user', parts });
 
   const order = [workingModel, ...FALLBACK_MODELS.filter((m) => m !== workingModel)];
 
   for (const model of order) {
-    let res = await generate(model, contents, true);
+    let res = await generate(model, contents, sys);
 
     if (res.status === 400 && /system/i.test(JSON.stringify(res.data || {}))) {
       const inline = contents.slice(0, -1).concat([
-        { role: 'user', parts: [{ text: SYSTEM_PROMPT + '\n\n---\n\n' + userText }] }
+        { role: 'user', parts: [{ text: sys + '\n\n---\n\n' + userText }] }
       ]);
-      res = await generate(model, inline, false);
+      res = await generate(model, inline, null);
     }
 
     if (res.status === 429) return { kind: 'quota' };
@@ -682,6 +940,18 @@ async function handleUpdate(update) {
 
   // explicit commands first, they never reach the model
   if (cmd && cmd.forMe) {
+    if (RULE_ADD_CMDS.has(cmd.normalized)) {
+      await handleRuleCommand({ chatId, msg, kind: 'add', args: cmd.args });
+      return;
+    }
+    if (RULE_LIST_CMDS.has(cmd.normalized)) {
+      await handleRuleCommand({ chatId, msg, kind: 'list', args: '' });
+      return;
+    }
+    if (RULE_DEL_CMDS.has(cmd.normalized)) {
+      await handleRuleCommand({ chatId, msg, kind: 'delete', args: cmd.args });
+      return;
+    }
     const action = ALIAS_LOOKUP.get(cmd.normalized);
     if (action) {
       await runAdminCommand({ chatId, msg, action, args: cmd.args, bot });
@@ -706,6 +976,17 @@ async function handleUpdate(update) {
     }
   }
 
+  // standing rules spoken in plain Egyptian, admin only, silently ignored for everyone else
+  if (!isPrivate) {
+    const isReplyToMember = !!(msg.reply_to_message && msg.reply_to_message.from &&
+      msg.reply_to_message.from.id !== msg.from.id);
+    const ruleText = detectRuleText(text, isReplyToMember, bot.username);
+    if (ruleText && (await isChatAdmin(chatId, msg.from.id))) {
+      await handleRuleCommand({ chatId, msg, kind: 'add', args: ruleText, adminChecked: true });
+      return;
+    }
+  }
+
   const mentionName = bot.username ? '@' + String(bot.username).toLowerCase() : null;
   const mentioned = !!mentionName && entities.some((e) => {
     if (e.type !== 'mention') return false;
@@ -715,7 +996,11 @@ async function handleUpdate(update) {
     (msg.reply_to_message.from.id === bot.id ||
      (mentionName && String(msg.reply_to_message.from.username || '').toLowerCase() === String(bot.username).toLowerCase())));
 
-  if (!(isPrivate || mentioned || repliedToBot || matchVocative(text))) return;
+  const ownPhoto = largestPhoto(msg);
+  const repliedPhoto = largestPhoto(msg.reply_to_message);
+  const photoQuestionReply = !!repliedPhoto && !ownPhoto && detectPhotoQuestion(text);
+
+  if (!(isPrivate || mentioned || repliedToBot || matchVocative(text) || photoQuestionReply)) return;
 
   let clean = text;
   if (mentionName) {
@@ -725,13 +1010,33 @@ async function handleUpdate(update) {
   if (voc) clean = voc.rest;
   if (cmd) clean = cmd.args;
 
-  if (!clean) {
+  const photoToRead = ownPhoto || (photoQuestionReply ? repliedPhoto : null);
+
+  if (!clean && !photoToRead) {
     if (isPrivate) await reply(chatId, msg.message_id, 'ابعتلي رسالة نصية وأنا أرد 🙂');
     else await reply(chatId, msg.message_id, 'نعم؟ 🙂');
     return;
   }
 
-  const result = await askGemini(chatId, clean);
+  const rules = await loadRules(chatId);
+  let systemPrompt = SYSTEM_PROMPT + rulesBlock(rules || []);
+
+  if (!isPrivate && clean && wantsFacts(clean)) {
+    const facts = await groupFacts(chatId);
+    if (facts) systemPrompt += '\n\n' + facts;
+  }
+
+  let image = null;
+  if (photoToRead) {
+    image = await fetchPhoto(photoToRead);
+    if (!image) {
+      await reply(chatId, msg.message_id, 'مش قادر أشوف الصورة دي دلوقتي، قولي انت فيها ايه وأنا أرد.');
+      return;
+    }
+    if (!clean) clean = 'شوف الصورة دي وقولي فيها ايه.';
+  }
+
+  const result = await askGemini(chatId, clean, systemPrompt, image);
 
   if (result.kind === 'ok') {
     if (!underFloodCap(chatId)) return;
@@ -752,7 +1057,7 @@ async function handleUpdate(update) {
   await reply(chatId, msg.message_id, 'حصلت مشكلة عندي، جرّب تاني.');
 }
 
-function statusHtml() {
+function statusHtml(storeStatus) {
   const ok = !!BOT_TOKEN && !!GEMINI_KEY;
   return `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -765,7 +1070,8 @@ h1{font-size:20px;margin:0 0 8px}p{margin:6px 0;color:#94a3b8;font-size:14px;lin
 <div class="card"><div class="b">${ok ? '✅' : '⚠️'}</div>
 <h1>${ok ? 'البوت شغال' : 'ناقص إعداد'}</h1>
 <p>${ok ? 'Webhook ready. Add the bot to your group and mention it.' : 'Add TELEGRAM_BOT_TOKEN and GEMINI_API_KEY in the site environment variables.'}</p>
-<p style="opacity:.6">model: ${workingModel} · ${VERSION}</p></div></html>`;
+<p style="opacity:.6">model: ${workingModel} · ${VERSION}</p>
+<p style="opacity:.6">rules store: ${storeStatus || 'unknown'}</p></div></html>`;
 }
 
 exports.handler = async (event) => {
@@ -776,10 +1082,11 @@ exports.handler = async (event) => {
 
   if (event.httpMethod === 'GET' || event.httpMethod === 'HEAD') {
     await ensureWebhook(origin);
+    const st = (await rulesStore()) ? 'ok' : 'unavailable' + (storeError ? ' (' + String(storeError).slice(0, 80) + ')' : '');
     return {
       statusCode: 200,
       headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
-      body: statusHtml()
+      body: statusHtml(st)
     };
   }
 
