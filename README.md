@@ -51,8 +51,10 @@ Manual webhook check:
 
 The bot also runs on Netlify Functions, which is the deployed variant:
 
-- `netlify/functions/webhook.mjs` - the Netlify function, endpoint `/api/webhook`
-  (self-registers the webhook on the first GET).
+- `netlify/functions/webhook.js` - the Netlify function, endpoint
+  `/.netlify/functions/webhook` (self-registers the webhook on the first GET).
+  Written as a legacy handler so the same file works in a repo-connected build
+  and in a manual API deploy.
 - `public/index.html` - static status page at `/`.
 - `netlify.toml` - publish dir and functions directory, no build command.
 
