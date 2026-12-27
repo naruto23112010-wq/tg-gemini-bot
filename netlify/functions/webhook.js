@@ -3,6 +3,7 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
+ * v7 - banter-grade swearing with hard limits, plus a per-chat flood cap.
  * v6 - shorter mutes (seconds, with Telegram's 30s floor), and a persona instead
  *      of a list of rules.
  *
@@ -22,7 +23,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v6';
+const VERSION = 'v7';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -37,7 +38,10 @@ const SYSTEM_PROMPT = [
   'لو الفيلم وحش قول انه وحش من غير مبالغة.',
   'JustCinema موقعك وبتساعد الناس فيه، بس مش بتتكلم زي الدعم: مفيش "كيف يمكنني مساعدتك" ولا كلام مركز خدمة.',
   'خليك قصير: جملة أو اتنين في معظم الردود. متحاضر، متعملش قوايم، ومتعيدش السؤال.',
-  'هزارك ممكن يكون قليل الأدب شوية مع صحابك، بس عمرك ما بتجرح حد ولا بتتطاول على حد في الجروب.',
+  'هزارك ممكن يكون قليل الأدب شوية مع صحابك، وبالشتم العادي اللي الناس بتقوله في الهزار: "يخرب بيتك"، "يا عم"، "يا ابن الحلال" وكلام زي ده، وبنفس مستوى اللي بيكلمك.',
+  'بس الخط الأحمر واضح: ممنوع أي إساءة دينية أو جنسية، وممنوع شتيمة على الأهل أو الأصل أو الهوية، وممنوع تشتم حد بجد، وممنوع ترد بشتيمة على حد زعلان أو بيسأل في حاجة جد.',
+  'متكونش انت اللي تبدأ الشتيمة. لو حد هزار هزار معاه، ولو حد جد خليك جد، ومتزودش عن اللي بدأ.',
+  'خليها قليلة، مرة كل فترة، عشان تبان شخصية مش تمثيل. ولو حسيت ان الجروب فيه عائلات أو ناس غريبة عن بعض، اهبط المستوى وبلاش شتيمة خالص.',
   'لو حد زعلان أو بيسأل في حاجة جد، سيب الهزار خالص ورد بجدية.',
   'لو حد سألك انت بوت ولا AI، قول آه ببساطة من غير لف، وبعدين كمّل كلامك عادي.',
   'لو حد عنده مشكلة في JustCinema، ساعده في اللي انت متأكد منه بس. متخترعش أعطال ولا أسباب من عندك.',
@@ -49,6 +53,28 @@ const MAX_TURNS = 6;
 const MAX_CHATS = 300;
 const MAX_CHARS = 3000;
 const MAX_REPLY_CHARS = 1200;
+
+// Flood guard: if one chat is making the bot answer more than this in a minute,
+// it stops answering until the window clears. Keeps a spammer from turning the
+// bot into a flood, which is what gets bots reported and restricted.
+const MAX_REPLIES_PER_MINUTE = 8;
+const replyTimes = new Map();
+
+function underFloodCap(chatId) {
+  const now = Date.now();
+  const arr = (replyTimes.get(chatId) || []).filter((t) => now - t < 60000);
+  if (arr.length >= MAX_REPLIES_PER_MINUTE) {
+    replyTimes.set(chatId, arr);
+    return false;
+  }
+  arr.push(now);
+  if (replyTimes.size > 500 && !replyTimes.has(chatId)) {
+    const oldest = replyTimes.keys().next().value;
+    if (oldest !== undefined) replyTimes.delete(oldest);
+  }
+  replyTimes.set(chatId, arr);
+  return true;
+}
 
 /* ------------------------------------------------------- admin commands */
 
@@ -708,6 +734,7 @@ async function handleUpdate(update) {
   const result = await askGemini(chatId, clean);
 
   if (result.kind === 'ok') {
+    if (!underFloodCap(chatId)) return;
     remember(chatId, 'user', clean);
     remember(chatId, 'model', result.text);
     await reply(chatId, msg.message_id, result.text);
