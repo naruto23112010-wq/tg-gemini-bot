@@ -161,3 +161,47 @@ that reads as families or strangers.
 Also in v7: a per-chat flood cap. If one chat makes the bot answer more than
 8 times in a minute, it stops answering until the window clears, so a spammer
 cannot turn the bot into a flood and get it reported.
+
+## Trigger words anywhere (v8)
+
+The vocative no longer has to be the first word. كارف and JB count anywhere in
+the message as a standalone word, so "ايه رأيك يا كارف في الفيلم ده" and
+"الفيلم ده حلو ولا ايه كارف" both reach him. بوت is riskier, so it only counts
+as the first word or right after "يا". Standalone means the neighbouring
+characters are not letters or digits, so بوتكس and jbl never match. The vocative
+is cut out before the text reaches the model.
+
+Known cost of matching كارف anywhere: "الراجل ده كارف في الشغل" (he is working
+hard) now reaches the bot too.
+
+## Standing rules (v8)
+
+An admin can give the bot rules in his own words, and they persist in Netlify
+Blobs across cold starts:
+
+- say it: "من دلوقتي لو حد شتم اطرده", "خلي بالك متسمعش كلام حد غيري"
+- or `/rule <text>` (Arabic alias: `/قاعده`)
+- `/rules` lists them, `/delrule <number>` deletes one, or reply to the message
+  that created it with `/delrule`
+
+Only a creator or administrator can add, list or delete. A non-admin saying the
+same words is treated as ordinary chat and nothing is stored. Limits: 20 rules
+per chat, 200 characters each, both reported plainly. Active rules go into the
+system prompt on every reply, newest last, labelled as admin rules, together
+with a line saying they can never override the hard guards (the admin check for
+moderation, the no-slurs line, and the reply-target requirement).
+
+## Photos (v8)
+
+If a photo is sent with a caption that addresses the bot, or someone replies to
+a photo with a short question ("مين ده", "دي ايه"), the bot takes the largest
+size, calls getFile, downloads the image and passes it to Gemini as inline image
+data next to the text. Anything over 5 MB is skipped, and if the download or the
+model call fails it answers in text instead of going silent.
+
+## Group facts (v8)
+
+"مين المشرفين", "مين صاحب الجروب", "احنا كام هنا" and similar questions pull
+getChatMemberCount and getChatAdministrators for that one reply and inject them
+as facts. Nothing is fetched on ordinary messages, and no member list beyond
+what any member can already see is exposed.
