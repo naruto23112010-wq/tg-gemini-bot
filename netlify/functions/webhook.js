@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v16';
+const VERSION = 'v19';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -480,23 +480,37 @@ async function reply(chatId, messageId, text) {
 /* --------------------------------------------------------------- stickers */
 
 /* Sticker file_ids are per-bot, so these were pulled with this bot's token via
-   getStickerSet. They are refreshed from the sets on first use, and if a set is
-   gone the hardcoded id is still tried; a failure is silent, the text already
-   went out. Only a short, hand-picked list, one sticker per mood emoji. */
+   getStickerSet. On first use the sets are re-read and every sticker for one of
+   the moods below is collected, so a mood has several stickers and the bot does
+   not repeat the same one. The hardcoded ids are the fallback if a set is gone.
+   Only these two sets, both cartoon and family-safe, and no mood that could read
+   as flirty. */
 const STICKER_SETS = ['UtyaDuck', 'HotCherry'];
-const STICKER_PICKS = [
-  { emoji: '\u{1F602}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEt5kcHx_mmiD8zo_lMBM2nMAALyAANWnb0KEJ2LdlN60mQ9BA' },
-  { emoji: '\u{1F44D}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdEoh6c-qPfdarJLPad0Cf7WoAAIVAAPANk8TzVamO2GeZOc9BA' },
-  { emoji: '\u{1F618}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdErH7INY4Fe-Vfoz0XMDiCYeAAICAAPANk8TCPVuRfqEp1k9BA' },
-  { emoji: '\u{1F62D}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEtDWnQ3u3L4edImH129GIEAA_MAA1advQpqG-vEx_qW_j0E' },
-  { emoji: '\u{1F631}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEtm0YJD5qM3d-AEPOW6tKrMAAL_AANWnb0K2q36feS8QCQ9BA' },
-  { emoji: '\u{1F525}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEuXenRYc_tl-LK4hXDKE7K4AAIFAQACVp29Crfk_bYORV93PQQ' },
-  { emoji: '\u{1F60E}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEtgS0DOZ4bEEszG-cYDlvD9AAL3AANWnb0KC3IkHUj0DTA9BA' },
-  { emoji: '\u{1F917}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdEo3hLrq2DhODVMMx3lbNTcZAAIKAAPANk8T_w2uPugO_Qg9BA' },
-  { emoji: '\u{1F44C}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdErFpvqfXCzEhoqBWBTqDp12AAITAAPANk8TqrOH9384yqU9BA' }
-];
+const STICKER_MOODS = ['😂', '😭', '😡', '🙄', '😱', '🔥', '👍', '😎', '🤔', '🤯', '😴', '🥳', '💪', '😢', '👌', '😏', '🤗', '😳', '🥶', '❤️'];
+const STICKER_FALLBACK = {
+  '😂': ['CAACAgIAAxUAAWsxdEt5kcHx_mmiD8zo_lMBM2nMAALyAANWnb0KEJ2LdlN60mQ9BA', 'CAACAgIAAxUAAWsxdErQ9fSwcSHgmfWjUoo9AXpaAAIBAAPANk8TGC5zMKs_LVE9BA'],
+  '😭': ['CAACAgIAAxUAAWsxdEtDWnQ3u3L4edImH129GIEAA_MAA1advQpqG-vEx_qW_j0E'],
+  '😡': ['CAACAgIAAxUAAWsxdEv2mEnVRPe-BsgRyIOZfDp3AAL1AANWnb0Krm4QF_WlJyg9BA'],
+  '🙄': ['CAACAgIAAxUAAWsxdEvfsrgJEn9uQElKnJSc2zT4AAL4AANWnb0KcRzji0O3QeA9BA'],
+  '😱': ['CAACAgIAAxUAAWsxdEtm0YJD5qM3d-AEPOW6tKrMAAL_AANWnb0K2q36feS8QCQ9BA'],
+  '🔥': ['CAACAgIAAxUAAWsxdEuXenRYc_tl-LK4hXDKE7K4AAIFAQACVp29Crfk_bYORV93PQQ'],
+  '👍': ['CAACAgIAAxUAAWsxdEuUWlO0d7k0MnDm6fzDbce4AAL-AANWnb0K2gRhMC751_89BA', 'CAACAgIAAxUAAWsxdEoh6c-qPfdarJLPad0Cf7WoAAIVAAPANk8TzVamO2GeZOc9BA'],
+  '😎': ['CAACAgIAAxUAAWsxdEtgS0DOZ4bEEszG-cYDlvD9AAL3AANWnb0KC3IkHUj0DTA9BA'],
+  '🤔': ['CAACAgIAAxUAAWsxdEsEccEKhtI61yZmz58CtCfQAAICAQACVp29Ck7ibIHLQOT_PQQ'],
+  '🤯': ['CAACAgIAAxUAAWsxdEsMTIbZlee6eKzimfP9N4ktAAILAQACVp29Ck6x56YI--1JPQQ'],
+  '😴': ['CAACAgIAAxUAAWsxdEtrbeJUOhpB-A6JM4DbnqIsAAIOAQACVp29ChGpLWjCceBoSQQ', 'CAACAgIAAxUAAWsxdEqp70GWGuEw-G2EOAok8EsuAAILAAPANk8TCPiv2Fk4yTM9BA'],
+  '🥳': ['CAACAgIAAxUAAWsxdEso90ELDB6hPKv8OV0g9pI2AAJKAgACVp29CslqxmhgGHrwPQQ'],
+  '💪': ['CAACAgIAAxUAAWsxdEvmhZvU9YcvQ1wPLbEDXBdcAAKvJQACm6JwS7g5xX27XghmPQQ'],
+  '😢': ['CAACAgIAAxUAAWsxdEvtZAb4C5dOkAG6JafE3tvuAAJDGAACtsgpSHVLq0W9LDVYPQQ'],
+  '👌': ['CAACAgIAAxUAAWsxdEsg88AEXYLIoseK8YgKtTvpAAIIAQACVp29CgEbgpjRakthPQQ', 'CAACAgIAAxUAAWsxdErFpvqfXCzEhoqBWBTqDp12AAITAAPANk8TqrOH9384yqU9BA'],
+  '😏': ['CAACAgIAAxUAAWsxdEv8MEGUnNEElefCZRMcmdMaAAIGAQACVp29ClTr8JN985brPQQ'],
+  '🤗': ['CAACAgIAAxUAAWsxdEvLakCb3DBYlj_yQoxSf1C_AAINAQACVp29Ckb9Qx0FRNeXPQQ', 'CAACAgIAAxUAAWsxdEo3hLrq2DhODVMMx3lbNTcZAAIKAAPANk8T_w2uPugO_Qg9BA'],
+  '😳': ['CAACAgIAAxUAAWsxdEuGQ4WwhB6insN2weUd5ShNAAL0AANWnb0KEViw9dn9VUk9BA'],
+  '🥶': ['CAACAgIAAxUAAWsxdEur0L_EeCsPxR0SOVJ4OUxTAAIJAQACVp29CtZmXIPXP6gdPQQ'],
+  '❤️': ['CAACAgIAAxUAAWsxdEpRMgueeEVkbVulwHiiRz97AAIMAAPANk8T4s8j_8J3n7w9BA']
+};
 
-const stickerMap = new Map(STICKER_PICKS.map((p) => [p.emoji, p.file_id]));
+const stickerMap = new Map(STICKER_MOODS.map((e) => [e, (STICKER_FALLBACK[e] || []).slice()]));
 const lastStickerAt = new Map();
 let stickersRefreshed = false;
 const STICKER_COOLDOWN_MS = 10 * 60 * 1000;
@@ -511,8 +525,11 @@ async function refreshStickers() {
       if (!r || !r.ok || !r.result || !Array.isArray(r.result.stickers)) continue;
       for (const st of r.result.stickers) {
         if (!st.emoji || !st.file_id) continue;
-        const pick = STICKER_PICKS.find((p) => p.emoji === st.emoji && p.set === name);
-        if (pick) stickerMap.set(pick.emoji, st.file_id);
+        const mood = STICKER_MOODS.find((m) => m === st.emoji || (m === '❤️' && st.emoji === '❤'));
+        if (!mood) continue;
+        const list = stickerMap.get(mood) || [];
+        if (!list.includes(st.file_id)) list.push(st.file_id);
+        stickerMap.set(mood, list);
       }
     }
   } catch (e) {
@@ -524,12 +541,13 @@ async function maybeSticker(chatId, messageId, text) {
   try {
     const t = String(text || '');
     if (Array.from(t).length > STICKER_MAX_REPLY) return;
-    const emoji = STICKER_PICKS.map((p) => p.emoji).find((e) => t.includes(e));
-    if (!emoji) return;
+    const mood = STICKER_MOODS.find((e) => t.includes(e));
+    if (!mood) return;
     if (Date.now() - (lastStickerAt.get(chatId) || 0) < STICKER_COOLDOWN_MS) return;
     await refreshStickers();
-    const fileId = stickerMap.get(emoji);
-    if (!fileId) return;
+    const list = stickerMap.get(mood) || [];
+    if (!list.length) return;
+    const fileId = list[Math.floor(Math.random() * list.length)];
     const res = await tg('sendSticker', {
       chat_id: chatId,
       sticker: fileId,
@@ -805,6 +823,11 @@ function isAdminStatus(status) {
   return status === 'creator' || status === 'administrator';
 }
 
+function who(user) {
+  if (!user) return 'العضو';
+  return user.first_name || user.username || 'العضو';
+}
+
 async function runAdminCommand(ctx) {
   const { chatId, msg, action, args, bot } = ctx;
 
@@ -870,19 +893,19 @@ async function runAdminCommand(ctx) {
   try {
     if (action === 'del') {
       res = await tg('deleteMessage', { chat_id: chatId, message_id: target.message_id });
-      if (res.ok) return void (await reply(chatId, msg.message_id, 'تم المسح ✅'));
+      if (res.ok) return void (await reply(chatId, msg.message_id, `اتمسحت رسالة ${who(targetUser)}`));
     } else if (action === 'pin') {
       res = await tg('pinChatMessage', { chat_id: chatId, message_id: target.message_id, disable_notification: true });
-      if (res.ok) return void (await reply(chatId, msg.message_id, 'ثبّت الرسالة ✅'));
+      if (res.ok) return void (await reply(chatId, msg.message_id, 'اتثبتت الرسالة'));
     } else if (action === 'kick') {
       res = await tg('banChatMember', { chat_id: chatId, user_id: targetUser.id });
       if (res.ok) {
         await tg('unbanChatMember', { chat_id: chatId, user_id: targetUser.id, only_if_banned: true });
-        return void (await reply(chatId, msg.message_id, 'طردته ✅'));
+        return void (await reply(chatId, msg.message_id, `اتطرد ${who(targetUser)} من الجروب`));
       }
     } else if (action === 'ban') {
       res = await tg('banChatMember', { chat_id: chatId, user_id: targetUser.id });
-      if (res.ok) return void (await reply(chatId, msg.message_id, 'اتحظر ✅'));
+      if (res.ok) return void (await reply(chatId, msg.message_id, `اتحظر ${who(targetUser)}`));
     } else if (action === 'mute') {
       const secs = parseDuration(args);
       const until = Math.floor(Date.now() / 1000) + secs;
@@ -907,7 +930,7 @@ async function runAdminCommand(ctx) {
         use_independent_chat_permissions: true,
         until_date: until
       });
-      if (res.ok) return void (await reply(chatId, msg.message_id, `اتكتم لمدة ${humanDuration(secs)} ✅`));
+      if (res.ok) return void (await reply(chatId, msg.message_id, `اتكتم ${who(targetUser)} لمدة ${humanDuration(secs)}`));
     } else if (action === 'unmute') {
       res = await tg('restrictChatMember', {
         chat_id: chatId,
@@ -929,7 +952,7 @@ async function runAdminCommand(ctx) {
         },
         use_independent_chat_permissions: true
       });
-      if (res.ok) return void (await reply(chatId, msg.message_id, 'فكيت الكتم ✅'));
+      if (res.ok) return void (await reply(chatId, msg.message_id, `فكيت الكتم عن ${who(targetUser)}`));
     }
   } catch (e) {
     console.error('admin action', action, e && e.message);
@@ -1451,6 +1474,248 @@ async function maybeSendVoice(chatId, messageId, text, asked) {
   return ok;
 }
 
+/* ------------------------------------------------------ automatic moderation */
+
+// Only clear cases, and only reversible actions: delete, mute for ten minutes,
+// then a kick if the same person does it again inside an hour. Never a ban, never
+// in private, never for an insult aimed at the bot, never on the allowed register.
+const AUTO_MUTE_SECONDS = 10 * 60;
+const AUTO_REPEAT_WINDOW_MS = 60 * 60 * 1000;
+
+// Insults aimed at the bot are answered first, not moderated: a bot that mutes on
+// the first "بوت فاشل" looks thin-skinned. The same person again inside an hour gets
+// the delete and the mute, and the third time the kick. Hard slurs and family or
+// religion curses skip the verbal step and go straight to delete and mute.
+const BOT_INSULT_WORDS = /(فاشل|فاشله|غبي|غبيه|تافه|تافهه|اهبل|مجنون|مجنونه|بليد|عبيط|سخيف|مش\s+بتفهم|مش\s+فاهم|بتفهم\s+ولا|مش\s+نافع|ملوش\s+لازمه)/;
+const pendingBotInsult = new Map();   // chatId -> true, consumed by the reply path
+
+const BOT_INSULT_DIRECTIVE = 'حد شتمك انت دلوقتي، مش حد تاني. رد عليه رد قاسي وقصير بالعامية المصرية: سطر أو اتنين، من غير شتيمة ومن غير تهديد بالطرد. خليه يحس إنه اتزنق، ومتسيبش الكلام يعدي بهزار ولا تشرح نفسك كتير.';
+
+function botInsultSeverity(text) {
+  const n = normalizeArabic(text || '');
+  if (!n) return 0;
+  if (slurHit(n)) return 2;
+  if (SEVERE_PATTERNS.some((re) => re.test(n))) return 2;
+  if (BOT_INSULT_WORDS.test(n)) return 1;
+  return 0;
+}
+
+// Slurs and curses that are never banter.
+const SEVERE_PATTERNS = [
+  /زنج/,
+  /(^|\s)(يا\s+)?(عبد|عبيد|مملوك|رقيق)(\s|$)/,
+  /(ابن|بنت)\s+(الكلب|الكلبه|الشرموطه|القحبه|الوسخه|الكلبة)/,
+  /يلعن\s+(ابو|ابوك|ابوكي|امك|امه|اهلك|اهل)/,
+  /(^|\s)(امك|ابوك|ابوكي|والدتك|والدك)(\s|$)/,
+  /(شرموط|شرموطه|قحب|قحبه|عاهر)/,
+  /(يا\s+)?(كلب|حيوان|خنزير|حقير|وسخ|قذر|معفن|زباله)(\s|$|،|\.)/
+];
+
+// What the bot is allowed to act on without being asked.
+function autoSeverity(text, cand) {
+  const n = normalizeArabic(text || '');
+  if (!n) return 0;
+  if (slurHit(n)) return 2;
+  if (SEVERE_PATTERNS.some((re) => re.test(n))) return 2;
+  if (cand && cand.kind === 'insult') return 1;
+  return 0;
+}
+
+// HISTORY_KV only exists on the Worker; on Netlify the auto-state simply does not persist.
+async function autoState(chatId, userId) {
+  if (typeof HISTORY_KV === 'undefined' || !HISTORY_KV) return { count: 0, firstAt: 0 };
+  try {
+    const raw = await HISTORY_KV.get('mod:' + chatId + ':' + userId, 'json');
+    if (raw && typeof raw === 'object') return raw;
+  } catch (e) { /* ignore */ }
+  return { count: 0, firstAt: 0 };
+}
+
+async function saveAutoState(chatId, userId, state) {
+  if (typeof HISTORY_KV === 'undefined' || !HISTORY_KV) return;
+  try {
+    await HISTORY_KV.put('mod:' + chatId + ':' + userId, JSON.stringify(state), { expirationTtl: 60 * 60 * 24 * 30 });
+  } catch (e) { console.error('saveAutoState', e && e.message); }
+}
+
+async function logAutoAction(chatId, entry) {
+  if (typeof HISTORY_KV === 'undefined' || !HISTORY_KV) return;
+  try {
+    const key = 'modlog:' + chatId + ':' + Date.now() + ':' + (entry.userId || 0);
+    await HISTORY_KV.put(key, JSON.stringify(entry), { expirationTtl: 60 * 60 * 24 * 90 });
+  } catch (e) { console.error('logAutoAction', e && e.message); }
+}
+
+function mutePermissions(allow) {
+  return {
+    can_send_messages: allow,
+    can_send_audios: allow,
+    can_send_documents: allow,
+    can_send_photos: allow,
+    can_send_videos: allow,
+    can_send_video_notes: allow,
+    can_send_voice_notes: allow,
+    can_send_polls: allow,
+    can_send_other_messages: allow,
+    can_add_web_page_previews: allow,
+    can_change_info: false,
+    can_invite_users: allow,
+    can_pin_messages: false
+  };
+}
+
+// true means the bot acted (or decided not to) and the message needs no reply.
+async function autoModerate(chatId, msg, text, cand, bot) {
+  if (!bot || msg.chat.type === 'private') return false;
+  if (!(await isChatAdmin(chatId, bot.id))) return false;
+
+  const atBot = !cand;
+  const severity = atBot ? botInsultSeverity(text) : autoSeverity(text, cand);
+  if (!severity) return false;
+
+  const now = Date.now();
+  const state = await autoState(chatId, msg.from.id);
+  const withinHour = state.firstAt && now - state.firstAt < AUTO_REPEAT_WINDOW_MS;
+  const count = withinHour ? state.count : 0;
+  const who2 = msg.from.first_name || msg.from.username || 'العضو';
+
+  // Already kicked inside the window: nothing more to do.
+  if (withinHour && state.kicked) return true;
+
+  // First mild insult at the bot: a hard answer, no moderation.
+  if (atBot && severity === 1 && count === 0) {
+    await saveAutoState(chatId, msg.from.id, { count: 1, firstAt: now });
+    pendingBotInsult.set(chatId, true);
+    await logAutoAction(chatId, {
+      userId: msg.from.id,
+      who: who2,
+      action: 'verbal-warning',
+      at: now,
+      text: String(text).slice(0, 300),
+      messageId: msg.message_id
+    });
+    return false;
+  }
+
+  const kickAt = atBot && severity === 1 ? 2 : 1;
+
+  if (withinHour && count >= kickAt) {
+    const banned = await tg('banChatMember', { chat_id: chatId, user_id: msg.from.id });
+    if (banned && banned.ok) {
+      await tg('unbanChatMember', { chat_id: chatId, user_id: msg.from.id, only_if_banned: true });
+      await reply(chatId, msg.message_id, `اتطرد ${who2} من الجروب`);
+      await saveAutoState(chatId, msg.from.id, { count: count + 1, firstAt: state.firstAt || now, kicked: true });
+      await logAutoAction(chatId, { userId: msg.from.id, who: who2, action: 'kick', at: now, text: String(text).slice(0, 300), messageId: msg.message_id });
+      return true;
+    }
+    return false;
+  }
+
+  const deleted = await tg('deleteMessage', { chat_id: chatId, message_id: msg.message_id });
+  const muted = await tg('restrictChatMember', {
+    chat_id: chatId,
+    user_id: msg.from.id,
+    permissions: mutePermissions(false),
+    use_independent_chat_permissions: true,
+    until_date: Math.floor(now / 1000) + AUTO_MUTE_SECONDS
+  });
+
+  const delOk = !!(deleted && deleted.ok);
+  const muteOk = !!(muted && muted.ok);
+  if (!delOk && !muteOk) return false;
+
+  let line;
+  if (delOk && muteOk) line = `اتمسحت رسالة ${who2} واتكتم ١٠ دقايق`;
+  else if (delOk) line = `اتمسحت رسالة ${who2}`;
+  else line = `اتكتم ${who2} ١٠ دقايق`;
+  await reply(chatId, msg.message_id, line);
+
+  await saveAutoState(chatId, msg.from.id, { count: count + 1, firstAt: state.firstAt || now });
+  await logAutoAction(chatId, {
+    userId: msg.from.id,
+    who: who2,
+    action: delOk && muteOk ? 'delete+mute' : delOk ? 'delete' : 'mute',
+    until: muteOk ? Math.floor(now / 1000) + AUTO_MUTE_SECONDS : null,
+    at: now,
+    text: String(text).slice(0, 300),
+    messageId: msg.message_id
+  });
+  return true;
+}
+
+/* --------------------------------------------------- unprompted presence */
+
+// The bot may join in without being asked, but rarely: it decides between
+// SILENT, a single emoji reaction, or one short useful line. Every path is
+// capped, so a quiet group stays quiet and a chatty one never gets a spammer.
+const AMBIENT_CALL_GAP_MS = 60 * 1000;        // at most one look per minute per chat
+const AMBIENT_REACT_GAP_MS = 3 * 60 * 1000;   // at most one unprompted reaction per 3 minutes
+const AMBIENT_SPEAK_GAP_MS = 4 * 60 * 1000;   // at most one unprompted message per 4 minutes
+const ambientState = new Map();               // chatId -> { callAt, reactAt, speakAt, lastWasUnprompted }
+
+function ambientFor(chatId) {
+  let st = ambientState.get(chatId);
+  if (!st) { st = { callAt: 0, reactAt: 0, speakAt: 0, lastWasUnprompted: false }; ambientState.set(chatId, st); }
+  return st;
+}
+
+// A message worth looking at: film talk, or someone asking the room a question.
+function ambientCandidate(text) {
+  const n = normalizeArabic(text || '');
+  if (!n || n.length < 10 || n.length > 400) return false;
+  return /(فيلم|افلام|مسلسل|مسلسلات|سينما|نتفلكس|نتفليكس|شاهد|اتفرج|نتفرج|اشوف|مشاهده|ترشيح|ترشح|حلقه|موسم)/.test(n);
+}
+
+const AMBIENT_INSTRUCTION = [
+  'انت شفت رسالة في الجروب محدش كلمك فيها. دورك تقرر تعمل ايه، والأصل إنك تسكت.',
+  'لو الرسالة سؤال عن فيلم أو مسلسل ومحدش رد عليه، رد انت بسطر واحد قصير، زي واحد من الجروب بيدلو بدلوه. ده اللي انت اتعملت عشانه.',
+  'الإيموجي للتفاعل بس، يعني لما الكلام مش سؤال ومش محتاج رد: اكتب [REACT:😂] لوحدها. الإيموجي المسموحة: 😂 🤣 🔥 ❤ 👍 😮 🤔 💯 😍 🎉 🥱 🤯 👏 😎.',
+  'لو مفيش إضافة حقيقية، أو حد تاني رد خلاص، أو الكلام مش محتاجك، اكتب SILENT.',
+  'ممنوع تكرر السؤال، وممنوع تبدأ بـ "سؤال حلو" أو أي كلام فاضي. سطر واحد وبس، وممنوع أي مقدمات.',
+  'لو مش متأكد إن كلامك هيضيف حاجة، اكتب SILENT.'
+].join(' ');
+
+async function ambient(chatId, msg, text, bot) {
+  if (!ambientCandidate(text)) return false;
+  const st = ambientFor(chatId);
+  const now = Date.now();
+  if (now - st.callAt < AMBIENT_CALL_GAP_MS) return false;
+  st.callAt = now;
+
+  const speaker = [msg.from.first_name, msg.from.username ? '@' + msg.from.username : ''].filter(Boolean).join(' ');
+  const out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + AMBIENT_INSTRUCTION, 'الكاتب: ' + (speaker || 'حد') + '\nالرسالة: ' + text);
+  if (!out) return false;
+
+  const parsed = parseReplyTags(plain(out).trim());
+
+  // A direct question gets an answer, not an emoji.
+  const asked = /(\?|ايه|مين|ازاي|فين|امتي|ليه|حد شاف|رشح|قولي|عايز|عايزه|محتاج)/.test(normalizeArabic(text || ''));
+  // Never a flirty-looking reaction on a girl's message.
+  const gentle = toneFor(chatId, msg).gender === 'female';
+  const warm = ['🔥', '❤', '😍'];
+  const reactionOk = parsed.react && !asked && !(gentle && warm.includes(parsed.react));
+
+  if (reactionOk && now - st.reactAt >= AMBIENT_REACT_GAP_MS) {
+    const ok = await reactTo(chatId, msg.message_id, parsed.react);
+    if (ok) { st.reactAt = now; return true; }
+  }
+  if (asked && parsed.react) return false;
+
+  const said = enforceRedLine(parsed.text).trim();
+  if (!said || /^SILENT\b/i.test(said)) return false;
+  if (said.length > 200) return false;
+  if (st.lastWasUnprompted) return false;
+  if (now - st.speakAt < AMBIENT_SPEAK_GAP_MS) return false;
+  if (!underFloodCap(chatId)) return false;
+
+  st.speakAt = now;
+  st.lastWasUnprompted = true;
+  remember(chatId, 'user', text, msg.from.first_name);
+  remember(chatId, 'model', said);
+  await reply(chatId, msg.message_id, said);
+  return true;
+}
+
 /* ---------------------------------------------------------------- webhook */
 
 async function ensureWebhook(origin) {
@@ -1552,11 +1817,24 @@ async function handleUpdate(update) {
   if (!isPrivate) noteRecent(chatId, msg);
 
   const addressed = isPrivate || mentioned || repliedToBot || !!matchVocative(text) || photoQuestionReply;
+
+  // A hard slur or curse aimed at the bot is treated like one aimed at a member.
+  // Mild insults stay verbal: the line is the severity of the words, not the target.
+  // Quoting or asking about the words ("ليه قال لي يا كلب؟") is not using them.
+  const quoted = /[?؟]/.test(text || '') || /(ليه|هو|يعني|معني|معنى|بتقول|قالي|قاللي)/.test(normalizeArabic(text || ''));
+  if (addressed && !isPrivate && text && !quoted && text.length <= 200) {
+    if (await autoModerate(chatId, msg, text, null, bot)) return;
+  }
   if (!addressed) {
     // not talking to the bot: it only speaks up when someone is being disrespected,
     // flirted at uninvited, pestered, or piled on
     const cand = text ? guardCandidate(chatId, msg, text) : null;
-    if (cand) await guardMember(chatId, msg, text, cand);
+    if (cand) {
+      if (await autoModerate(chatId, msg, text, cand, bot)) return;
+      await guardMember(chatId, msg, text, cand);
+      return;
+    }
+    await ambient(chatId, msg, text, bot);
     return;
   }
 
@@ -1579,6 +1857,12 @@ async function handleUpdate(update) {
   const rules = await loadRules(chatId);
   const tone = toneFor(chatId, msg);
   let systemPrompt = SYSTEM_PROMPT + rulesBlock(rules || []) + '\n\n' + toneBlock(tone);
+
+  // the first insult at the bot is answered, hard, and nothing more
+  if (pendingBotInsult.get(chatId)) {
+    pendingBotInsult.delete(chatId);
+    systemPrompt += '\n\n' + BOT_INSULT_DIRECTIVE;
+  }
 
   if (!isPrivate && clean && wantsFacts(clean)) {
     const facts = await groupFacts(chatId);
@@ -1612,6 +1896,7 @@ async function handleUpdate(update) {
     const wantsVoice = /(بصوتك|بصوت|صوتك)/.test(normalizeArabic(text || ''));
     if ((parsed.voice || wantsVoice) && said.length <= 200 && (await maybeSendVoice(chatId, msg.message_id, said, wantsVoice))) return;
 
+    if (!isPrivate) ambientFor(chatId).lastWasUnprompted = false;
     await reply(chatId, msg.message_id, said);
     await maybeSticker(chatId, msg.message_id, said);
     return;
