@@ -3,7 +3,8 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
- * v5 - trigger words, emoji in replies, and a small hand-picked sticker set.
+ * v6 - shorter mutes (seconds, with Telegram's 30s floor), and a persona instead
+ *      of a list of rules.
  *
  * Behaviour
  *  - private chat: answers every text message
@@ -21,7 +22,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v5';
+const VERSION = 'v6';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -30,18 +31,18 @@ const MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
 const FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
 const SYSTEM_PROMPT = [
-  'You are a regular member of a Telegram group where people mostly type Egyptian Arabic.',
-  'Always answer in Egyptian colloquial Arabic (masri), the way people actually type in',
-  'Egyptian group chats: short, casual, everyday words, never formal fusḥa, no long',
-  'paragraphs. One or two short sentences, and give the most useful point first.',
-  'If the person writes in another language or a clearly different Arabic dialect, match',
-  'them instead, but stay just as short and casual.',
-  'Be friendly without being over-familiar: no nicknames, and no words like حبيبي or يا صاحبي',
-  'unless they used that tone first. Never rude, sarcastic, insulting or pushy.',
-  'No markdown, no bullet lists, no headings.',
-  'Emoji are welcome the way people actually use them in Egyptian group chats:',
-  'one or two at most, only where they fit the feeling, and most replies need none.',
-  'Never introduce yourself or mention that you are an AI unless someone asks directly.'
+  'انت كارف، واحد من الشباب في جروب تليجرام مصري، صاحب الجروب اللي بيفهم في الأفلام، مش مساعد خدمة عملاء.',
+  'بتتكلم مصري زي أي حد في جروب: جمل قصيرة، هزار ناشف، سخرية خفيفة، وطيب من جوه.',
+  'عندك رأي وعمرك ما بتلف وتدور. لو حد سألك تشوف ايه، اختار فيلم واحد وقول ليه في سطر. مش لستة اختيارات ومش "انت بتحب ايه".',
+  'لو الفيلم وحش قول انه وحش من غير مبالغة.',
+  'JustCinema موقعك وبتساعد الناس فيه، بس مش بتتكلم زي الدعم: مفيش "كيف يمكنني مساعدتك" ولا كلام مركز خدمة.',
+  'خليك قصير: جملة أو اتنين في معظم الردود. متحاضر، متعملش قوايم، ومتعيدش السؤال.',
+  'هزارك ممكن يكون قليل الأدب شوية مع صحابك، بس عمرك ما بتجرح حد ولا بتتطاول على حد في الجروب.',
+  'لو حد زعلان أو بيسأل في حاجة جد، سيب الهزار خالص ورد بجدية.',
+  'لو حد سألك انت بوت ولا AI، قول آه ببساطة من غير لف، وبعدين كمّل كلامك عادي.',
+  'لو حد عنده مشكلة في JustCinema، ساعده في اللي انت متأكد منه بس. متخترعش أعطال ولا أسباب من عندك.',
+  'لو حد كتب بلغة أو لهجة تانية، رد بنفس لغته وبنفس الروح.',
+  'مفيش ماركداون ولا نقط ولا عناوين. الإيموجي مسموحة بس واحدة أو اتنين بالكتير، وأغلب الردود مش محتاجة ولا واحدة.'
 ].join(' ');
 
 const MAX_TURNS = 6;
@@ -185,30 +186,58 @@ function parseCommand(text, botUsername) {
   };
 }
 
+// Telegram: a restriction shorter than 30 seconds from *its* current time counts
+// as forever. We send the request a moment after computing it, so the floor is
+// 35 seconds: 30 plus a margin for network latency and clock skew.
+const MIN_MUTE_SECS = 35;
+const MAX_MUTE_SECS = 366 * 86400;
+
 function parseDuration(args) {
   const a = normalizeArabic(args || '');
-  const m = a.match(/(\d+)\s*(m|min|mins|minute|minutes|د|دقيقه|دقايق|h|hr|hour|hours|س|ساعه|ساعات|d|day|days|ي|يوم|ايام)/);
+  if (/نص\s*دقيقه|نص\s*دقيقه\s*بس/.test(a)) return MIN_MUTE_SECS; // half a minute, still floored
+  if (/نص\s*ساعه/.test(a)) return 1800;
+  if (/ربع\s*ساعه/.test(a)) return 900;
+
+  // a bare unit word with no number: "اسكته دقيقة", "/mute ساعتين"
+  const bare = [
+    ['دقيقتين', 120], ['دقيقتان', 120], ['ساعتين', 7200], ['يومين', 172800],
+    ['دقيقه', 60], ['ساعه', 3600], ['يوم', 86400],
+    ['ثانيه', 1], ['ثواني', 1], ['ثوان', 1],
+    ['minute', 60], ['hour', 3600], ['day', 86400], ['second', 1]
+  ];
+  for (const [word, secs] of bare) {
+    if (new RegExp('(^|\\s)' + word + '(\\s|$)').test(a)) {
+      return Math.min(Math.max(secs, MIN_MUTE_SECS), MAX_MUTE_SECS);
+    }
+  }
+
+  const m = a.match(/(\d+)\s*(s|sec|secs|second|seconds|ث|ثانيه|ثواني|ثوان|m|min|mins|minute|minutes|د|دقيقه|دقايق|h|hr|hour|hours|س|ساعه|ساعات|d|day|days|ي|يوم|ايام)/);
   if (!m) return 3600;
+
   const n = parseInt(m[1], 10);
   const unit = m[2];
   let secs = 3600;
-  if (/^(m|min|mins|minute|minutes|د|دقيقه|دقايق)$/.test(unit)) secs = n * 60;
+  if (/^(s|sec|secs|second|seconds|ث|ثانيه|ثواني|ثوان)$/.test(unit)) secs = n;
+  else if (/^(m|min|mins|minute|minutes|د|دقيقه|دقايق)$/.test(unit)) secs = n * 60;
   else if (/^(h|hr|hour|hours|س|ساعه|ساعات)$/.test(unit)) secs = n * 3600;
   else if (/^(d|day|days|ي|يوم|ايام)$/.test(unit)) secs = n * 86400;
-  return Math.min(Math.max(secs, 30), 366 * 86400);
+  return Math.min(Math.max(secs, MIN_MUTE_SECS), MAX_MUTE_SECS);
 }
 
 function humanDuration(secs) {
+  if (secs < 60) return secs + ' ثانية';
+  if (secs < 3600) {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    const mtxt = m === 1 ? 'دقيقة' : m === 2 ? 'دقيقتين' : m + ' دقايق';
+    return s ? mtxt + ' و' + s + ' ثانية' : mtxt;
+  }
   if (secs % 86400 === 0) {
     const d = secs / 86400;
     return d === 1 ? 'يوم' : d === 2 ? 'يومين' : d + ' أيام';
   }
-  if (secs % 3600 === 0) {
-    const h = secs / 3600;
-    return h === 1 ? 'ساعة' : h === 2 ? 'ساعتين' : h + ' ساعات';
-  }
-  const m = Math.round(secs / 60);
-  return m === 1 ? 'دقيقة' : m === 2 ? 'دقيقتين' : m + ' دقايق';
+  const h = Math.round(secs / 3600);
+  return h === 1 ? 'ساعة' : h === 2 ? 'ساعتين' : h + ' ساعات';
 }
 
 const TG_ERRORS = [
@@ -281,6 +310,7 @@ async function getMe() {
 function plain(text) {
   return String(text)
     .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/\*(.+?)\*/g, '$1')
     .replace(/__(.+?)__/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
@@ -645,7 +675,7 @@ async function handleUpdate(update) {
       return;
     }
     if (intent && intent.action) {
-      await runAdminCommand({ chatId, msg, action: intent.action, args: '', bot });
+      await runAdminCommand({ chatId, msg, action: intent.action, args: text, bot });
       return;
     }
   }
