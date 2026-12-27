@@ -3,13 +3,15 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
- * Works both as a manual API deploy (zipped, legacy handler) and in a
- * repo-connected build, so there is one implementation only.
+ * v2 - adds admin moderation commands and an Egyptian-colloquial voice.
  *
  * Behaviour
  *  - private chat: answers every text message
- *  - group / supergroup: answers only when @mentioned, when someone replies to
- *    one of the bot's messages, or on /start and /help
+ *  - group / supergroup: answers when @mentioned, when someone replies to one
+ *    of its messages, or on /start and /help
+ *  - admin commands (/del /kick /ban /mute /unmute /pin, plus Arabic aliases)
+ *    run ONLY from a creator or administrator, checked with getChatMember
+ *    before anything happens. The model never decides to moderate anything.
  *  - ignores messages from other bots
  *  - short bounded per-chat context kept in memory
  *
@@ -19,6 +21,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
+const VERSION = 'v2';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -27,14 +30,16 @@ const MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
 const FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
 const SYSTEM_PROMPT = [
-  'You are a friendly assistant living in a Telegram chat.',
-  'Always reply in the same language and dialect the person just wrote in',
-  '(Egyptian Arabic if they wrote Arabic).',
-  'Keep replies short and conversational: one or two sentences, no preamble,',
-  'no headings, no long bullet lists. If the question needs detail, give the',
-  'most useful point first and offer to say more.',
-  'Be warm and casual, like a helpful friend in the group.',
-  'Never introduce yourself or mention that you are an AI unless asked directly.'
+  'You are a regular member of a Telegram group where people mostly type Egyptian Arabic.',
+  'Always answer in Egyptian colloquial Arabic (masri), the way people actually type in',
+  'Egyptian group chats: short, casual, everyday words, never formal fusḥa, no long',
+  'paragraphs. One or two short sentences, and give the most useful point first.',
+  'If the person writes in another language or a clearly different Arabic dialect, match',
+  'them instead, but stay just as short and casual.',
+  'Be friendly without being over-familiar: no nicknames, and no words like حبيبي or يا صاحبي',
+  'unless they used that tone first. Never rude, sarcastic, insulting or pushy.',
+  'No markdown, no bullet lists, no headings.',
+  'Never introduce yourself or mention that you are an AI unless someone asks directly.'
 ].join(' ');
 
 const MAX_TURNS = 6;
@@ -42,12 +47,106 @@ const MAX_CHATS = 300;
 const MAX_CHARS = 3000;
 const MAX_REPLY_CHARS = 1200;
 
+/* ------------------------------------------------------- admin commands */
+
+// Arabic is normalised before matching so أ/ا/إ and ى/ي and ة/ه variants all hit.
+function normalizeArabic(s) {
+  return String(s)
+    .toLowerCase()
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .trim();
+}
+
+const ADMIN_ALIASES = {
+  del: ['del', 'delete', 'مسح', 'امسح', 'حذف', 'احذف'],
+  kick: ['kick', 'اطرد', 'طرد'],
+  ban: ['ban', 'احظر', 'حظر', 'بان'],
+  mute: ['mute', 'اسكت', 'كتم', 'ميوت'],
+  unmute: ['unmute', 'فك', 'فككتم', 'الغاءالكتم'],
+  pin: ['pin', 'ثبت', 'بين']
+};
+
+const ALIAS_LOOKUP = (() => {
+  const map = new Map();
+  for (const [action, list] of Object.entries(ADMIN_ALIASES)) {
+    for (const a of list) map.set(normalizeArabic(a), action);
+  }
+  return map;
+})();
+
+function parseCommand(text, botUsername) {
+  const t = String(text || '').trim();
+  if (!t.startsWith('/')) return null;
+  const token = t.split(/\s+/)[0];
+  const rest = t.slice(token.length).trim();
+  let name = token.slice(1);
+  let target = null;
+  const at = name.indexOf('@');
+  if (at >= 0) {
+    target = name.slice(at + 1).toLowerCase();
+    name = name.slice(0, at);
+  }
+  return {
+    name: name.toLowerCase(),
+    normalized: normalizeArabic(name),
+    target,
+    args: rest,
+    forMe: !target || (botUsername && target === String(botUsername).toLowerCase())
+  };
+}
+
+function parseDuration(args) {
+  const a = normalizeArabic(args || '');
+  const m = a.match(/(\d+)\s*(m|min|mins|minute|minutes|د|دقيقه|دقايق|h|hr|hour|hours|س|ساعه|ساعات|d|day|days|ي|يوم|ايام)/);
+  if (!m) return 3600;
+  const n = parseInt(m[1], 10);
+  const unit = m[2];
+  let secs = 3600;
+  if (/^(m|min|mins|minute|minutes|د|دقيقه|دقايق)$/.test(unit)) secs = n * 60;
+  else if (/^(h|hr|hour|hours|س|ساعه|ساعات)$/.test(unit)) secs = n * 3600;
+  else if (/^(d|day|days|ي|يوم|ايام)$/.test(unit)) secs = n * 86400;
+  return Math.min(Math.max(secs, 30), 366 * 86400);
+}
+
+function humanDuration(secs) {
+  if (secs % 86400 === 0) {
+    const d = secs / 86400;
+    return d === 1 ? 'يوم' : d === 2 ? 'يومين' : d + ' أيام';
+  }
+  if (secs % 3600 === 0) {
+    const h = secs / 3600;
+    return h === 1 ? 'ساعة' : h === 2 ? 'ساعتين' : h + ' ساعات';
+  }
+  const m = Math.round(secs / 60);
+  return m === 1 ? 'دقيقة' : m === 2 ? 'دقيقتين' : m + ' دقايق';
+}
+
+const TG_ERRORS = [
+  [/not enough rights/i, 'معنديش الصلاحية دي. اتأكد إنك مدينيها في إعدادات الأدمن.'],
+  [/chat_admin_required/i, 'لازم أكون أدمن في الجروب الأول.'],
+  [/user_admin_invalid|can't remove chat owner|can't restrict chat owner/i, 'مش ينفع أعمل ده مع أدمن أو صاحب الجروب.'],
+  [/message to delete not found/i, 'الرسالة دي مش موجودة أصلاً.'],
+  [/message can't be deleted/i, 'مش قادر أمسح الرسالة دي.'],
+  [/chat not found/i, 'مش قادر أوصل للجروب ده.'],
+  [/user not found|participant_id_invalid/i, 'مش لاقي العضو ده في الجروب.'],
+  [/not enough rights to send text messages/i, 'مش قادر أبعت رسالة في الجروب ده.']
+];
+
+function tgErrorText(description) {
+  const d = String(description || '');
+  for (const [re, msg] of TG_ERRORS) if (re.test(d)) return msg;
+  return 'مش عارف أنفذ الأمر ده، جرّب تاني.';
+}
+
+/* ---------------------------------------------------------------- helpers */
+
 const history = new Map();
 let mePromise = null;
 let workingModel = MODEL;
 let webhookChecked = false;
-
-/* ---------------------------------------------------------------- helpers */
 
 async function fetchJson(url, options, timeoutMs) {
   const ctrl = new AbortController();
@@ -73,10 +172,10 @@ async function tg(method, payload) {
     },
     10000
   );
-  if (status >= 400) {
+  if (status >= 400 || (data && data.ok === false)) {
     console.error('telegram', method, status, JSON.stringify(data).slice(0, 300));
   }
-  return data;
+  return data || {};
 }
 
 async function getMe() {
@@ -116,6 +215,161 @@ function remember(chatId, role, text) {
     list.shift();
   }
   history.set(chatId, list);
+}
+
+async function reply(chatId, messageId, text) {
+  return tg('sendMessage', {
+    chat_id: chatId,
+    text: plain(text).slice(0, MAX_REPLY_CHARS),
+    reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
+    link_preview_options: { is_disabled: true }
+  });
+}
+
+/* ---------------------------------------------------------------- admin */
+
+async function memberOf(chatId, userId) {
+  const r = await tg('getChatMember', { chat_id: chatId, user_id: userId });
+  if (!r || r.ok === false) return { ok: false, description: r && r.description };
+  return { ok: true, member: r.result };
+}
+
+function isAdminStatus(status) {
+  return status === 'creator' || status === 'administrator';
+}
+
+async function runAdminCommand(ctx) {
+  const { chatId, msg, action, args, bot } = ctx;
+
+  if (msg.chat.type === 'private') {
+    await reply(chatId, msg.message_id, 'الأوامر دي بتشتغل في الجروبات بس.');
+    return;
+  }
+
+  // 1. who is asking
+  const asker = await memberOf(chatId, msg.from.id);
+  if (!asker.ok) {
+    await reply(chatId, msg.message_id, 'مش قادر أتأكد من صلاحياتك، جرّب تاني.');
+    return;
+  }
+  if (!isAdminStatus(asker.member.status)) {
+    await reply(chatId, msg.message_id, 'الأمر ده للمشرفين بس.');
+    return;
+  }
+
+  // 2. is the bot allowed to do it here
+  const self = await memberOf(chatId, bot.id);
+  if (!self.ok) {
+    await reply(chatId, msg.message_id, 'مش قادر أتأكد من صلاحياتي في الجروب ده.');
+    return;
+  }
+  if (!isAdminStatus(self.member.status)) {
+    await reply(chatId, msg.message_id, 'لازم تعملني أدمن في الجروب الأول، وبعدين الأمر هيشتغل.');
+    return;
+  }
+
+  // 3. what are we acting on
+  const target = msg.reply_to_message;
+  if (!target) {
+    await reply(chatId, msg.message_id, 'رد على الرسالة اللي عايز تعمل معاها كده، وبعدين ابعت الأمر.');
+    return;
+  }
+
+  const targetUser = target.from;
+  if (targetUser && targetUser.is_bot && targetUser.id === bot.id) {
+    await reply(chatId, msg.message_id, 'مش هعمل كده في نفسي 🙂');
+    return;
+  }
+  if (targetUser && targetUser.id === msg.from.id) {
+    await reply(chatId, msg.message_id, 'مش هعمل كده فيك انت 🙂');
+    return;
+  }
+
+  const rights = self.member;
+  const needsRight = {
+    del: 'can_delete_messages',
+    kick: 'can_restrict_members',
+    ban: 'can_restrict_members',
+    mute: 'can_restrict_members',
+    unmute: 'can_restrict_members',
+    pin: 'can_pin_messages'
+  }[action];
+  if (rights.status === 'administrator' && needsRight && rights[needsRight] === false) {
+    await reply(chatId, msg.message_id, 'معنديش الصلاحية دي. اتأكد إنك مدينيها في إعدادات الأدمن.');
+    return;
+  }
+
+  let res;
+  try {
+    if (action === 'del') {
+      res = await tg('deleteMessage', { chat_id: chatId, message_id: target.message_id });
+      if (res.ok) return void (await reply(chatId, msg.message_id, 'تم المسح ✅'));
+    } else if (action === 'pin') {
+      res = await tg('pinChatMessage', { chat_id: chatId, message_id: target.message_id, disable_notification: true });
+      if (res.ok) return void (await reply(chatId, msg.message_id, 'ثبّت الرسالة ✅'));
+    } else if (action === 'kick') {
+      res = await tg('banChatMember', { chat_id: chatId, user_id: targetUser.id });
+      if (res.ok) {
+        await tg('unbanChatMember', { chat_id: chatId, user_id: targetUser.id, only_if_banned: true });
+        return void (await reply(chatId, msg.message_id, 'طردته ✅'));
+      }
+    } else if (action === 'ban') {
+      res = await tg('banChatMember', { chat_id: chatId, user_id: targetUser.id });
+      if (res.ok) return void (await reply(chatId, msg.message_id, 'اتحظر ✅'));
+    } else if (action === 'mute') {
+      const secs = parseDuration(args);
+      const until = Math.floor(Date.now() / 1000) + secs;
+      res = await tg('restrictChatMember', {
+        chat_id: chatId,
+        user_id: targetUser.id,
+        permissions: {
+          can_send_messages: false,
+          can_send_audios: false,
+          can_send_documents: false,
+          can_send_photos: false,
+          can_send_videos: false,
+          can_send_video_notes: false,
+          can_send_voice_notes: false,
+          can_send_polls: false,
+          can_send_other_messages: false,
+          can_add_web_page_previews: false,
+          can_change_info: false,
+          can_invite_users: false,
+          can_pin_messages: false
+        },
+        use_independent_chat_permissions: true,
+        until_date: until
+      });
+      if (res.ok) return void (await reply(chatId, msg.message_id, `اتكتم لمدة ${humanDuration(secs)} ✅`));
+    } else if (action === 'unmute') {
+      res = await tg('restrictChatMember', {
+        chat_id: chatId,
+        user_id: targetUser.id,
+        permissions: {
+          can_send_messages: true,
+          can_send_audios: true,
+          can_send_documents: true,
+          can_send_photos: true,
+          can_send_videos: true,
+          can_send_video_notes: true,
+          can_send_voice_notes: true,
+          can_send_polls: true,
+          can_send_other_messages: true,
+          can_add_web_page_previews: true,
+          can_change_info: false,
+          can_invite_users: true,
+          can_pin_messages: false
+        },
+        use_independent_chat_permissions: true
+      });
+      if (res.ok) return void (await reply(chatId, msg.message_id, 'فكيت الكتم ✅'));
+    }
+  } catch (e) {
+    console.error('admin action', action, e && e.message);
+    res = { ok: false, description: e && e.message };
+  }
+
+  await reply(chatId, msg.message_id, tgErrorText(res && res.description));
 }
 
 /* ----------------------------------------------------------------- gemini */
@@ -201,16 +455,7 @@ async function ensureWebhook(origin) {
   }
 }
 
-async function reply(chatId, messageId, text) {
-  return tg('sendMessage', {
-    chat_id: chatId,
-    text: plain(text).slice(0, MAX_REPLY_CHARS),
-    reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
-    link_preview_options: { is_disabled: true }
-  });
-}
-
-const GREETING = 'أهلاً 👋 أنا بوت الجروب. اكتب سؤالك وأنا أرد.\nHi! Ask me anything.';
+const GREETING = 'أهلاً 👋 أنا بوت الجروب، اسألني أي حاجة وأنا أرد.';
 
 async function handleUpdate(update) {
   const msg = update && update.message;
@@ -224,6 +469,20 @@ async function handleUpdate(update) {
 
   const text = (msg.text || msg.caption || '').trim();
   const entities = msg.entities || msg.caption_entities || [];
+  const cmd = parseCommand(text, bot.username);
+
+  // explicit commands first, they never reach the model
+  if (cmd && cmd.forMe) {
+    const action = ALIAS_LOOKUP.get(cmd.normalized);
+    if (action) {
+      await runAdminCommand({ chatId, msg, action, args: cmd.args, bot });
+      return;
+    }
+    if (cmd.normalized === 'start' || cmd.normalized === 'help') {
+      await reply(chatId, msg.message_id, GREETING);
+      return;
+    }
+  }
 
   const mentionName = bot.username ? '@' + String(bot.username).toLowerCase() : null;
   const mentioned = !!mentionName && entities.some((e) => {
@@ -234,22 +493,13 @@ async function handleUpdate(update) {
     (msg.reply_to_message.from.id === bot.id ||
      (mentionName && String(msg.reply_to_message.from.username || '').toLowerCase() === String(bot.username).toLowerCase())));
 
-  const commandMatch = text.match(/^\/([a-z_]+)(@([A-Za-z0-9_]+))?(\s|$)/i);
-  const commandForMe = !!commandMatch && (!commandMatch[3] ||
-    (bot.username && commandMatch[3].toLowerCase() === String(bot.username).toLowerCase()));
-
-  if (!(isPrivate || mentioned || repliedToBot || commandForMe)) return;
-
-  if (commandMatch && /^(start|help)$/i.test(commandMatch[1]) && commandForMe) {
-    await reply(chatId, msg.message_id, GREETING);
-    return;
-  }
+  if (!(isPrivate || mentioned || repliedToBot)) return;
 
   let clean = text;
   if (mentionName) {
     clean = clean.replace(new RegExp(mentionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '').trim();
   }
-  clean = clean.replace(/^\/([a-z_]+)(@\w+)?\s*/i, '').trim();
+  if (cmd) clean = cmd.args;
 
   if (!clean) {
     if (isPrivate) await reply(chatId, msg.message_id, 'ابعتلي رسالة نصية وأنا أرد 🙂');
@@ -272,7 +522,7 @@ async function handleUpdate(update) {
     await reply(chatId, msg.message_id, 'مش قادر أرد على الرسالة دي.');
     return;
   }
-  await reply(chatId, msg.message_id, 'حصلت مشكلة عندي دلوقتي، جرّب تاني.');
+  await reply(chatId, msg.message_id, 'حصلت مشكلة عندي، جرّب تاني.');
 }
 
 function statusHtml() {
@@ -288,7 +538,7 @@ h1{font-size:20px;margin:0 0 8px}p{margin:6px 0;color:#94a3b8;font-size:14px;lin
 <div class="card"><div class="b">${ok ? '✅' : '⚠️'}</div>
 <h1>${ok ? 'البوت شغال' : 'ناقص إعداد'}</h1>
 <p>${ok ? 'Webhook ready. Add the bot to your group and mention it.' : 'Add TELEGRAM_BOT_TOKEN and GEMINI_API_KEY in the site environment variables.'}</p>
-<p style="opacity:.6">model: ${workingModel}</p></div></html>`;
+<p style="opacity:.6">model: ${workingModel} · ${VERSION}</p></div></html>`;
 }
 
 exports.handler = async (event) => {
