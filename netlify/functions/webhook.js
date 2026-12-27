@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v23';
+const VERSION = 'v24';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1784,6 +1784,129 @@ async function ambient(chatId, msg, text, bot) {
   return true;
 }
 
+/* --------------------------------------------------------- silence breaker */
+
+// A quiet group gets a light line now and then, the way a friend would. There is no
+// long-running process on Workers, so two things drive it: a cron trigger that wakes
+// the Worker, and a check that rides along with any incoming update. Both call
+// silenceTick, and the KV state makes it idempotent: at most one line per chat every
+// three hours, only after 45 minutes of nobody posting, never twice without a reply
+// in between, and nothing during the quiet hours.
+const SILENCE_GAP_MS = 45 * 60 * 1000;
+const SILENCE_EVERY_MS = 3 * 60 * 60 * 1000;
+const SILENCE_NOTE_GAP_MS = 5 * 60 * 1000;   // one KV write per chat per five minutes at most
+const SILENCE_QUIET_FROM = 2;                // Cairo time
+const SILENCE_QUIET_TO = 9;
+const SILENCE_STATE_TTL = 60 * 60 * 24 * 30;
+const SILENCE_INDEX_KEY = 'sil:index';
+
+const SILENCE_LINES = [
+  'انتوا نمتوا ولا ايه؟ أجيب لكم بطانية؟',
+  'الجروب هادي بشكل مريب، مين فيكم شاف حاجة حلوة الأيام اللي فاتت؟',
+  'سؤال وانا ماشي: ايه أحسن فيلم اتفرجتوا عليه الشهر ده؟',
+  'مفيش كلام خالص، كلكم بتتفرجوا من غيري ولا ايه؟',
+  'الجروب نام؟ طب قولولي فيلم واحد يستاهل السهرة وأنا أمشي.',
+  'حد عنده فيلم رعب محترم؟ عشان الجو هنا نايم زي فيلم ممل.',
+  'السكوت ده كله، حد اتفرج على حاجة وحش لدرجة إنه مش عارف يقول ايه؟',
+  'يلا نشوف مين فيكم عنده ذوق: فيلم مصري قديم يستاهل يتعاد؟',
+  'الجو نايم، ولا كلكم بتشوفوا مسلسلات ورا بعض من غير ما تقولوا؟',
+  'فين الناس؟ ولا كلكم اتفرجتوا على حاجة حلوة وسايبني لوحدي؟',
+  'فيلم شفته وقولت لازم أرجع أحكيه لحد، حد عنده حاجة زي كده؟',
+  'الهدوء ده كله، مفيش ولا واحد عنده رأي في فيلم؟'
+];
+
+function cairoHour(ms) {
+  try {
+    const s = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: 'numeric', hour12: false }).format(new Date(ms));
+    return parseInt(s, 10) % 24;
+  } catch (e) {
+    return 12;   // never let a timezone hiccup silence the feature
+  }
+}
+
+function pickSilenceLine(lastIdx) {
+  if (SILENCE_LINES.length < 2) return { line: SILENCE_LINES[0], idx: 0 };
+  let idx = Math.floor(Math.random() * SILENCE_LINES.length);
+  if (idx === lastIdx) idx = (idx + 1) % SILENCE_LINES.length;
+  return { line: SILENCE_LINES[idx], idx };
+}
+
+function kvReady() {
+  return !(typeof HISTORY_KV === 'undefined' || !HISTORY_KV);
+}
+
+// Called for every group message a person sends: it is the clock the silence check
+// reads, and it is also what proves the last silence line got an answer.
+async function noteGroupMessage(chatId, nowMs) {
+  if (!kvReady()) return;
+  const now = nowMs || Date.now();
+  const key = 'sil:' + chatId;
+  let st = null;
+  try { st = await HISTORY_KV.get(key, 'json'); } catch (e) { st = null; }
+  if (!st || typeof st !== 'object') st = null;
+
+  if (st) {
+    const quiet = now - (st.lastMsg || 0) < SILENCE_NOTE_GAP_MS;
+    if (quiet && !st.awaitingReply) return;   // nothing to record yet
+  } else {
+    // first time this chat is seen: add it to the list the tick walks
+    let idx = [];
+    try { idx = (await HISTORY_KV.get(SILENCE_INDEX_KEY, 'json')) || []; } catch (e) { idx = []; }
+    if (!Array.isArray(idx)) idx = [];
+    if (!idx.includes(chatId)) {
+      idx.push(chatId);
+      if (idx.length > 200) idx = idx.slice(-200);
+      try { await HISTORY_KV.put(SILENCE_INDEX_KEY, JSON.stringify(idx)); } catch (e) { /* ignore */ }
+    }
+  }
+
+  const next = {
+    lastMsg: now,
+    lastBreak: st ? st.lastBreak || 0 : 0,
+    lastIdx: st ? (typeof st.lastIdx === 'number' ? st.lastIdx : -1) : -1,
+    awaitingReply: false
+  };
+  try { await HISTORY_KV.put(key, JSON.stringify(next), { expirationTtl: SILENCE_STATE_TTL }); } catch (e) { /* ignore */ }
+}
+
+let lastSilenceTick = 0;
+
+// Returns how many chats got a line. Safe to call as often as you like: the state
+// decides, so two ticks a second apart cannot double-post.
+async function silenceTick(nowMs) {
+  if (!kvReady() || !BOT_TOKEN) return 0;
+  const now = nowMs || Date.now();
+  if (now - lastSilenceTick < 60 * 1000) return 0;
+  lastSilenceTick = now;
+
+  const hour = cairoHour(now);
+  if (hour >= SILENCE_QUIET_FROM && hour < SILENCE_QUIET_TO) return 0;
+
+  let idx = [];
+  try { idx = (await HISTORY_KV.get(SILENCE_INDEX_KEY, 'json')) || []; } catch (e) { return 0; }
+  if (!Array.isArray(idx)) return 0;
+
+  let posted = 0;
+  for (const chatId of idx) {
+    let st = null;
+    try { st = await HISTORY_KV.get('sil:' + chatId, 'json'); } catch (e) { continue; }
+    if (!st || typeof st !== 'object' || !st.lastMsg) continue;
+    if (now - st.lastMsg < SILENCE_GAP_MS) continue;                 // still busy
+    if (st.lastBreak && now - st.lastBreak < SILENCE_EVERY_MS) continue;
+    if (st.awaitingReply) continue;                                  // nobody answered the last one
+
+    const pick = pickSilenceLine(typeof st.lastIdx === 'number' ? st.lastIdx : -1);
+    let res = null;
+    try { res = await tg('sendMessage', { chat_id: chatId, text: pick.line }); } catch (e) { res = null; }
+    if (!res || !res.ok) continue;
+
+    posted++;
+    const next = { lastMsg: st.lastMsg, lastBreak: now, lastIdx: pick.idx, awaitingReply: true };
+    try { await HISTORY_KV.put('sil:' + chatId, JSON.stringify(next), { expirationTtl: SILENCE_STATE_TTL }); } catch (e) { /* ignore */ }
+  }
+  return posted;
+}
+
 /* ---------------------------------------------------------------- webhook */
 
 async function ensureWebhook(origin) {
@@ -1883,6 +2006,7 @@ async function handleUpdate(update) {
   const photoQuestionReply = !!repliedPhoto && !ownPhoto && detectPhotoQuestion(text);
 
   if (!isPrivate) noteRecent(chatId, msg);
+  if (!isPrivate) await noteGroupMessage(chatId);
 
   const addressed = isPrivate || mentioned || repliedToBot || !!matchVocative(text) || photoQuestionReply;
 
