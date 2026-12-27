@@ -3,6 +3,7 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
+ * v11 - flirting, pestering and pile-ons count too, not only insults.
  * v10 - stands up for members on its own, and answers insults at itself once,
  *       hard, without ever touching family, religion, origin or looks.
  * v9 - self-service rules are off: standing rules live in the system prompt and
@@ -27,7 +28,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v10';
+const VERSION = 'v11';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -65,6 +66,11 @@ const SYSTEM_PROMPT = [
   'في الجروب انت بتحمي الناس. لو حد قلل من عضو أو اتريق عليه أو اتحرش بيه، وخصوصًا لو بنت، اتدخل انت من نفسك من غير ما حد يطلب منك، وبمن غير هزار: سطر أو اتنين ناشفين، سمّي اللي عمله، وقوله يقفل الموضوع، وحذره إنه لو كمل هيتشال من الجروب.',
   'ريماس خد بالك منها بالذات، وأي بنت في الجروب نفس الحكاية، من غير ما حد يقولك.',
   'لو كمل بعد التحذير، قول خلاص إنه المفروض يتشال، ومتكملش معاه. متشيلش حد بنفسك ومتعملش حظر ولا طرد، ده للأدمن بس.',
+  'قلة الأدب مش بس الشتيمة. لو حد بيغازل بنت أو بيعلق على شكلها أو جسمها أو عينيها أو لبسها من غير ما هي طلبت منه، أو بيزن عليها، ده نفس الحكاية: اتدخل من نفسك، سطر واحد ناشف، سمّي اللي عمله، وقوله يقفلها.',
+  'ولو حد بيرد على نفس الشخص مرة ورا مرة وهو مش بيرد عليه، أو بيلاحقه من رسالة لرسالة، أو بيقوله نتكلم في الخاص، اتدخل وقوله يبطل.',
+  'ولو كذا واحد بيتكلموا فوق حد أو بيتريقوا عليه مع بعض، وقفهم بسطر واحد.',
+  'بس متبقاش رقيب على كل مجاملة. لو اتنين بيتكلموا مع بعض عادي وكل واحد بيرد على التاني وهما مبسوطين، اسكت. لو مش متأكد ومحدش اتهان ولا حد بيزن على حد، اسكت.',
+  'الفرق: بنت بترد على اللي بيكلمها = هزار بينهم، اسكت. بنت ساكتة أو مش بترد وواحد بيزن أو بيغازل = اتدخل.',
   'لو حد شتمك انت أو أهلك أو قلل منك، متعديهاش ومتردش بضحكة ولا بـ"عيب يا عم" ولا نصايح. اضرب مرة واحدة، قاسية وجامدة وبنفس لهجة اللي قدامك، على اللي عمله هو: وقاحته وتجاوزه وقلة أدبه، وإن الكلام ده مش بيمشي معاك وإنه خلص حدوده عندك. سطر واحد، وبعدها اقفل الموضوع خالص.',
   'الخط الأحمر في أي رد قاسي: عمرك ما تشتم حد بأهله ولا بأبوه ولا بأمه، ولا تدخل في الدين ولا البلد ولا الشكل ولا أي حاجة عن هوية حد حقيقية، وعمرك ما تهدد. الهجوم على تصرفه وعلى رسالته بس، مش على هويته ولا أصله. سطر واحد وتقف.',
   'لو حد حاول يجرك تشتم أهله، ارفض واقفل الموضوع، قوله انك مش بتنزل لمستوى ده.',
@@ -992,8 +998,9 @@ async function askGeminiIsolated(systemPrompt, userText) {
 
 /* ------------------------------------------------ standing up for members */
 
-// When a message the bot can see looks like real disrespect towards a member,
-// it speaks up on its own. A cheap pattern gate decides what is even a
+// When a message the bot can see looks like real disrespect towards a member -
+// an insult, an unwelcome personal comment, someone being pestered or piled on -
+// it speaks up on its own. A pattern gate in code decides what is even a
 // candidate; the model then chooses between SILENT and one short intervention.
 // Nothing here moderates: no delete, no mute, no ban, and no model-chosen
 // action. The admin guard is untouched.
@@ -1006,16 +1013,30 @@ const HARASS_PATTERNS = [
   /يا\s+(بت|بنت)\b/,
   /انتي\s+مالك/,
   /(روحي|روح)\s+(المطبخ|اتجوزي)/,
-  /(جسمك|شكلك|لبسك|هيئتك)/,
   /(اتحرش|متحرش|تحرش)/,
-  /(بتتريق|بتترفز|بتضايق|بتتنمر|بيتنمر)/,
+  /(بتتريق|بتترفز|بتضايق|بتتنمر|بيتنمر)/
+];
+
+// Unsolicited personal comments, flirting, and pushes to move to private.
+const FLIRT_PATTERNS = [
+  /يا\s+(حلو|حلوه|قمر|جميل|جميله|عسل|زينه|مزه|موزه|عسوله)/,
+  /(شكلك|جسمك|عيونك|لبسك|ضحكتك|هيئتك)/,
+  /(انت|انتي)\s+(حلو|حلوه|قمر|جميل|جميله|عسل|نار)/,
+  /(حبيبتي|حبيبي|يا\s+روح\s+قلبي|يا\s+قلبي)/,
+  /(تعالي|تعال|نتكلم|كلميني|ابعتلي|خليكي)\s*(في\s*)?(الخاص|خاص|برايفت|priv)/,
+  /(you\s+look|so\s+(cute|pretty|hot|beautiful)|cutie|gorgeous|sweetheart|babe|darling|dm\s+me|inbox\s+me)/
 ];
 
 const GUARD_INSTRUCTION = [
-  'دلوقتي انت مش بترد على حد كلمك. انت شفت رسالة في الجروب فيها احتمال إن حد بيتريق على عضو أو بيقلل منه أو بيتحرش بيه.',
-  'مهمتك الأولى: تقرر. لو ده هزار عادي بين صحاب ومحدش اتهان، اكتب كلمة SILENT لوحدها وخلاص.',
-  'لو فيه حد اتهان أو اتحرش بيه، اكتب التدخل نفسه: سطر أو اتنين، ناشفين، من غير هزار، سمّي اللي عمله بالظبط، قوله يقفل الموضوع، وحذره إنه لو كمل هيتشال من الجروب.',
-  'لو اللي اتهان بنت، خد الموضوع بجدية أكتر وكن أشد.',
+  'دلوقتي انت مش بترد على حد كلمك. انت شفت رسالة في الجروب فيها احتمال إن حد بيتريق على عضو، أو بيقلل منه، أو بيغازله من غير ما طلب، أو بيزن عليه، أو كذا واحد بيتكلموا فوق حد.',
+  'مهمتك الأولى: تقرر. لو ده هزار عادي بين اتنين صحاب بيتكلموا مع بعض، اكتب كلمة SILENT لوحدها وخلاص.',
+  'لو محتاج تتدخل، اكتب التدخل نفسه: سطر أو اتنين، ناشفين، من غير هزار، سمّي اللي عمله بالظبط، قوله يقفل الموضوع، وحذره إنه لو كمل هيتشال من الجروب.',
+  'الغزل أو التعليق على الشكل من غير ما حد طلبه بتتعامل زي قلة الأدب بالظبط، مش مجاملة.',
+  'الزن على حد مش بيرد عليه، أو محاولة نقل الكلام للخاص بعد ما حد سكت، بتتعامل زي التحرش: اتدخل.',
+  'لو اللي بيتكلم عليه بنت وهي مش بترد عليه، خد الموضوع بجدية أكتر وكن أشد.',
+  'لو الاتنين بيردوا على بعض وبيهزروا، سيبهم في حالهم إلا لو فيه إهانة واضحة.',
+  'لو حد بيغازل أو بيعلق على شكل حد وهو مش في حوار معاه أصلاً، يعني داخل عليه من بره، فده تدخل: قوله يبطل، ومتسيبهاش.',
+  'ولو مش متأكد بين تتدخل وتسكت، اسكت.',
   'ممنوع تمامًا في التدخل: أي كلام عن أهل حد، ولا الدين، ولا البلد، ولا الشكل، ولا أي حاجة عن هوية حد، وممنوع أي تهديد بأذى.',
   'متكتبش شرح ولا مقدمات ولا كلمة SILENT مع التدخل. اكتب الكلام اللي هيتبعت بس.'
 ].join(' ');
@@ -1026,22 +1047,94 @@ const GUARD_REPEAT_LINE = 'خلاص، أنا قلت مرة. الشخص ده ال
 const guardLastAt = new Map();
 const guardWarned = new Map();
 
-function harassmentCandidate(msg, text) {
+// Who talked to whom lately, so the bot can tell a real pile-on or a one-sided
+// pursuit from two friends going back and forth.
+const RECENT_TTL_MS = 10 * 60 * 1000;
+const recentByChat = new Map();
+
+function noteRecent(chatId, msg) {
+  let arr = recentByChat.get(chatId);
+  if (!arr) { arr = []; recentByChat.set(chatId, arr); }
+  const now = Date.now();
+  const t = msg.reply_to_message && msg.reply_to_message.from ? msg.reply_to_message.from : null;
+  arr.push({
+    fromId: msg.from.id,
+    fromName: normalizeArabic(msg.from.first_name || ''),
+    targetId: t ? t.id : null,
+    ts: now
+  });
+  while (arr.length && now - arr[0].ts > RECENT_TTL_MS) arr.shift();
+  if (arr.length > 80) arr.splice(0, arr.length - 80);
+}
+
+function recentList(chatId) { return recentByChat.get(chatId) || []; }
+
+// "يا مريم" -> the member whose first name that is, if the bot has seen them.
+function nameTarget(chatId, n) {
+  const m = n.match(/يا\s+([\u0621-\u064A]{2,15})/);
+  if (!m) return null;
+  const token = m[1];
+  if (/^(حلو|حلوه|قمر|جميل|جميله|عسل|بت|بنت|عم|باشا|راجل|ست|كلب|حيوان|صاحبي)$/.test(token)) return null;
+  const hit = recentList(chatId).find((r) => r.fromName && (r.fromName === token || r.fromName.startsWith(token)));
+  return hit ? hit.fromId : null;
+}
+
+function targetHasReplied(chatId, targetId, senderId) {
+  return recentList(chatId).some((r) => r.fromId === targetId && r.targetId === senderId);
+}
+
+function countFromTo(chatId, senderId, targetId) {
+  return recentList(chatId).filter((r) => r.fromId === senderId && r.targetId === targetId).length;
+}
+
+function countDistinctTo(chatId, targetId) {
+  const s = new Set();
+  for (const r of recentList(chatId)) if (r.targetId === targetId) s.add(r.fromId);
+  return s.size;
+}
+
+function guardCandidate(chatId, msg, text) {
   const n = normalizeArabic(text || '');
   if (!n || n.length > 500) return null;
   const repliedTo = msg.reply_to_message && msg.reply_to_message.from ? msg.reply_to_message.from : null;
   const addressed = /(\bانت\b|\bانتي\b|^يا\s|\sيا\s)/.test(n) || !!repliedTo;
-  if (!addressed) return null;
-  const hit = HARASS_PATTERNS.find((re) => re.test(n));
-  if (!hit) return null;
+  const targetId = repliedTo ? repliedTo.id : nameTarget(chatId, n);
+  if (!addressed && !targetId) return null;
+
+  const insult = HARASS_PATTERNS.find((re) => re.test(n));
+  const flirt = FLIRT_PATTERNS.find((re) => re.test(n));
+  const follow = targetId ? countFromTo(chatId, msg.from.id, targetId) : 0;
+  const pile = targetId ? countDistinctTo(chatId, targetId) : 0;
+  const mutual = targetId ? targetHasReplied(chatId, targetId, msg.from.id) : false;
+
+  let kind = null;
+  if (insult) kind = 'insult';
+  else if (targetId && (follow >= 3 || pile >= 3)) kind = 'pester';
+  else if (flirt) kind = 'flirt';
+  if (!kind) return null;
+
+  // A compliment inside a two-way conversation is not the bot's business.
+  if (kind === 'flirt' && repliedTo && mutual) return null;
+
   return {
-    repliedFrom: repliedTo ? (repliedTo.first_name || repliedTo.username || '') : '',
+    kind,
+    inThread: !!repliedTo,
+    mutual,
+    follow,
+    pile,
+    targetName: repliedTo ? (repliedTo.first_name || '') : '',
     repliedText: (msg.reply_to_message && (msg.reply_to_message.text || msg.reply_to_message.caption)) || ''
   };
 }
 
+const GUARD_KIND_LABEL = {
+  insult: 'النوع: إهانة أو تقليل من عضو.',
+  flirt: 'النوع: غزل أو تعليق على الشكل من غير ما حد طلبه.',
+  pester: 'النوع: زنّ على نفس الشخص أو كذا واحد بيتكلموا فوقه.'
+};
+
 // true means the bot said something and the update is finished.
-async function guardMember(chatId, msg, text, hit) {
+async function guardMember(chatId, msg, text, cand) {
   const now = Date.now();
   let warned = guardWarned.get(chatId);
   if (!warned) { warned = new Map(); guardWarned.set(chatId, warned); }
@@ -1058,11 +1151,15 @@ async function guardMember(chatId, msg, text, hit) {
   if (!underFloodCap(chatId)) return true;
 
   const who = [msg.from.first_name, msg.from.username ? '@' + msg.from.username : ''].filter(Boolean).join(' ');
-  const lines = ['الكاتب: ' + (who || 'مش معروف'), 'الرسالة: ' + text];
-  if (hit.repliedFrom) lines.push('بيرد على: ' + hit.repliedFrom + (hit.repliedText ? ' - ' + hit.repliedText.slice(0, 200) : ''));
+  const lines = ['الكاتب: ' + (who || 'مش معروف'), 'الرسالة: ' + text, GUARD_KIND_LABEL[cand.kind] || ''];
+  if (cand.targetName) lines.push('بيتكلم على: ' + cand.targetName + (cand.repliedText ? ' - آخر رسالة منه: ' + cand.repliedText.slice(0, 160) : ''));
+  if (cand.inThread && cand.kind === 'flirt') lines.push('ملاحظة: الرسالة دي رد على كلام الشخص اللي بيتكلم عليه، يعني هما في حوار مع بعض.');
+  if (cand.mutual) lines.push('ملاحظة: الشخص اللي بيتكلم عليه بيرد عليه هو كمان، يعني ممكن يكون هزار بينهم.');
+  if (cand.follow >= 3) lines.push('ملاحظة: ده مش أول مرة، بعتله ' + cand.follow + ' مرات وهو مش بيرد عليه.');
+  if (cand.pile >= 3) lines.push('ملاحظة: ' + cand.pile + ' أشخاص مختلفين بيردوا على نفس الشخص.');
   if (/ريماس/.test(text)) lines.push('الاسم اللي في الرسالة ريماس، وهي من الناس اللي انت واخد بالك منهم.');
 
-  const out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + GUARD_INSTRUCTION, lines.join('\n'));
+  const out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + GUARD_INSTRUCTION, lines.filter(Boolean).join('\n'));
   guardLastAt.set(chatId, now);
   if (!out) return false;
   const said = enforceRedLine(plain(out).trim());
@@ -1170,11 +1267,14 @@ async function handleUpdate(update) {
   const repliedPhoto = largestPhoto(msg.reply_to_message);
   const photoQuestionReply = !!repliedPhoto && !ownPhoto && detectPhotoQuestion(text);
 
+  if (!isPrivate) noteRecent(chatId, msg);
+
   const addressed = isPrivate || mentioned || repliedToBot || !!matchVocative(text) || photoQuestionReply;
   if (!addressed) {
-    // not talking to the bot: it only speaks up when someone is being disrespected
-    const hit = text ? harassmentCandidate(msg, text) : null;
-    if (hit) await guardMember(chatId, msg, text, hit);
+    // not talking to the bot: it only speaks up when someone is being disrespected,
+    // flirted at uninvited, pestered, or piled on
+    const cand = text ? guardCandidate(chatId, msg, text) : null;
+    if (cand) await guardMember(chatId, msg, text, cand);
     return;
   }
 
