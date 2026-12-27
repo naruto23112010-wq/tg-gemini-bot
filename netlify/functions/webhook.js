@@ -3,8 +3,7 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
- * v3 - admin actions from natural Egyptian/Arabic phrasing as well as slash
- *      commands, always behind the same hard admin guard.
+ * v5 - trigger words, emoji in replies, and a small hand-picked sticker set.
  *
  * Behaviour
  *  - private chat: answers every text message
@@ -22,7 +21,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v3';
+const VERSION = 'v5';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -40,6 +39,8 @@ const SYSTEM_PROMPT = [
   'Be friendly without being over-familiar: no nicknames, and no words like حبيبي or يا صاحبي',
   'unless they used that tone first. Never rude, sarcastic, insulting or pushy.',
   'No markdown, no bullet lists, no headings.',
+  'Emoji are welcome the way people actually use them in Egyptian group chats:',
+  'one or two at most, only where they fit the feeling, and most replies need none.',
   'Never introduce yourself or mention that you are an AI unless someone asks directly.'
 ].join(' ');
 
@@ -59,6 +60,22 @@ function normalizeArabic(s) {
     .replace(/ة/g, 'ه')
     .replace(/[\u064B-\u0652\u0640]/g, '')
     .trim();
+}
+
+/* How the bot knows it is being spoken to without an @handle.
+   Rule: the message must START with a vocative, either bare or after "يا",
+   and the word must end at a separator or the end of the message. "كارف" or
+   "بوت" in the middle of a sentence never counts. */
+const TRIGGER_WORDS = 'كارف|بوت|jb';
+const TRIGGER_SEP = '[\\s،,.!؟:؛\\-]';
+
+function matchVocative(text) {
+  const s = String(text || '').trim().replace(/^@[A-Za-z0-9_]+/, '').trim();
+  const re = new RegExp('^(?:يا\\s+)?(' + TRIGGER_WORDS + ')(?=$|' + TRIGGER_SEP + ')', 'i');
+  const m = s.match(re);
+  if (!m) return null;
+  const rest = s.slice(m[0].length).replace(new RegExp('^' + TRIGGER_SEP + '+'), '').trim();
+  return { word: m[1].toLowerCase(), rest, matched: m[0] };
 }
 
 const ADMIN_ALIASES = {
@@ -115,12 +132,13 @@ const NL_AMBIGUOUS = [/^شيله?( |$)/, /^شيلو( |$)/];
 const NL_QUESTION = /[؟?]|(^|\s)(ليه|ليش|ازاي|امتى|متى|مين|هل|معناها)(\s|$)/;
 
 function stripVocative(n, botUsername) {
-  let s = n;
+  let s = String(n || '').trim();
   if (botUsername) {
     s = s.replace(new RegExp('^@' + String(botUsername).toLowerCase() + '\\s*'), '');
   }
-  s = s.replace(/^(يا\s+)?(بوت|كارف|جماعه|شباب)\s+/, '');
   s = s.replace(/^@\w+\s*/, '');
+  const v = matchVocative(s);
+  if (v) s = v.rest;
   return s.trim();
 }
 
@@ -287,12 +305,78 @@ function remember(chatId, role, text) {
 }
 
 async function reply(chatId, messageId, text) {
+  // Array.from keeps emoji and Arabic intact when the reply is long
+  const clipped = Array.from(plain(text)).slice(0, MAX_REPLY_CHARS).join('');
   return tg('sendMessage', {
     chat_id: chatId,
-    text: plain(text).slice(0, MAX_REPLY_CHARS),
+    text: clipped,
     reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
     link_preview_options: { is_disabled: true }
   });
+}
+
+/* --------------------------------------------------------------- stickers */
+
+/* Sticker file_ids are per-bot, so these were pulled with this bot's token via
+   getStickerSet. They are refreshed from the sets on first use, and if a set is
+   gone the hardcoded id is still tried; a failure is silent, the text already
+   went out. Only a short, hand-picked list, one sticker per mood emoji. */
+const STICKER_SETS = ['UtyaDuck', 'HotCherry'];
+const STICKER_PICKS = [
+  { emoji: '\u{1F602}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEt5kcHx_mmiD8zo_lMBM2nMAALyAANWnb0KEJ2LdlN60mQ9BA' },
+  { emoji: '\u{1F44D}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdEoh6c-qPfdarJLPad0Cf7WoAAIVAAPANk8TzVamO2GeZOc9BA' },
+  { emoji: '\u{1F618}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdErH7INY4Fe-Vfoz0XMDiCYeAAICAAPANk8TCPVuRfqEp1k9BA' },
+  { emoji: '\u{1F62D}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEtDWnQ3u3L4edImH129GIEAA_MAA1advQpqG-vEx_qW_j0E' },
+  { emoji: '\u{1F631}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEtm0YJD5qM3d-AEPOW6tKrMAAL_AANWnb0K2q36feS8QCQ9BA' },
+  { emoji: '\u{1F525}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEuXenRYc_tl-LK4hXDKE7K4AAIFAQACVp29Crfk_bYORV93PQQ' },
+  { emoji: '\u{1F60E}', set: 'UtyaDuck', file_id: 'CAACAgIAAxUAAWsxdEtgS0DOZ4bEEszG-cYDlvD9AAL3AANWnb0KC3IkHUj0DTA9BA' },
+  { emoji: '\u{1F917}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdEo3hLrq2DhODVMMx3lbNTcZAAIKAAPANk8T_w2uPugO_Qg9BA' },
+  { emoji: '\u{1F44C}', set: 'HotCherry', file_id: 'CAACAgIAAxUAAWsxdErFpvqfXCzEhoqBWBTqDp12AAITAAPANk8TqrOH9384yqU9BA' }
+];
+
+const stickerMap = new Map(STICKER_PICKS.map((p) => [p.emoji, p.file_id]));
+const lastStickerAt = new Map();
+let stickersRefreshed = false;
+const STICKER_COOLDOWN_MS = 10 * 60 * 1000;
+const STICKER_MAX_REPLY = 200;
+
+async function refreshStickers() {
+  if (stickersRefreshed) return;
+  stickersRefreshed = true;
+  try {
+    for (const name of STICKER_SETS) {
+      const r = await tg('getStickerSet', { name });
+      if (!r || !r.ok || !r.result || !Array.isArray(r.result.stickers)) continue;
+      for (const st of r.result.stickers) {
+        if (!st.emoji || !st.file_id) continue;
+        const pick = STICKER_PICKS.find((p) => p.emoji === st.emoji && p.set === name);
+        if (pick) stickerMap.set(pick.emoji, st.file_id);
+      }
+    }
+  } catch (e) {
+    console.error('refreshStickers', e && e.message);
+  }
+}
+
+async function maybeSticker(chatId, messageId, text) {
+  try {
+    const t = String(text || '');
+    if (Array.from(t).length > STICKER_MAX_REPLY) return;
+    const emoji = STICKER_PICKS.map((p) => p.emoji).find((e) => t.includes(e));
+    if (!emoji) return;
+    if (Date.now() - (lastStickerAt.get(chatId) || 0) < STICKER_COOLDOWN_MS) return;
+    await refreshStickers();
+    const fileId = stickerMap.get(emoji);
+    if (!fileId) return;
+    const res = await tg('sendSticker', {
+      chat_id: chatId,
+      sticker: fileId,
+      reply_parameters: { message_id: messageId, allow_sending_without_reply: true }
+    });
+    if (res && res.ok) lastStickerAt.set(chatId, Date.now());
+  } catch (e) {
+    console.error('maybeSticker', e && e.message);
+  }
 }
 
 /* ---------------------------------------------------------------- admin */
@@ -575,16 +659,19 @@ async function handleUpdate(update) {
     (msg.reply_to_message.from.id === bot.id ||
      (mentionName && String(msg.reply_to_message.from.username || '').toLowerCase() === String(bot.username).toLowerCase())));
 
-  if (!(isPrivate || mentioned || repliedToBot)) return;
+  if (!(isPrivate || mentioned || repliedToBot || matchVocative(text))) return;
 
   let clean = text;
   if (mentionName) {
     clean = clean.replace(new RegExp(mentionName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '').trim();
   }
+  const voc = matchVocative(clean);
+  if (voc) clean = voc.rest;
   if (cmd) clean = cmd.args;
 
   if (!clean) {
     if (isPrivate) await reply(chatId, msg.message_id, 'ابعتلي رسالة نصية وأنا أرد 🙂');
+    else await reply(chatId, msg.message_id, 'نعم؟ 🙂');
     return;
   }
 
@@ -594,6 +681,7 @@ async function handleUpdate(update) {
     remember(chatId, 'user', clean);
     remember(chatId, 'model', result.text);
     await reply(chatId, msg.message_id, result.text);
+    await maybeSticker(chatId, msg.message_id, result.text);
     return;
   }
   if (result.kind === 'quota') {
