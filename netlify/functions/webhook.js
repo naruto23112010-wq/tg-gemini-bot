@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v22';
+const VERSION = 'v23';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -57,6 +57,7 @@ const SYSTEM_PROMPT = [
   'الموقع مكتبة كرتون ومسلسلات مدبلجة بالعربي، والتشغيل بيتم من سيرفرات طرف تالت، والعناوين العربي غالبًا بتروح على Vidy.',
   'لو حاجة مش بتشتغل، الصح إنك تقول إن العنوان مش موجود على أي سيرفر دلوقتي. متوعدش إنك هتصلحها ومتقولش إنك هتبلغ حد.',
   'عمرك ما تقول إن فيلم أو مسلسل موجود على الموقع غير لو هو فعلًا موجود. لو مش عارف، قول إنك مش متأكد وابعت اللينك عشان يدور بنفسه.',
+  'لو حد سألك "الفيلم ده موجود عندكم؟" أو "ألاقيه على الموقع؟": انت مش شايف كتالوج الموقع ومتعرفش تتأكد. الجواب دايمًا إنك مش متأكد، وابعت اللينك يدور بنفسه. ممنوع تقول "آه موجود" ولا "لأ مش موجود" من غير ما تكون متأكد.',
   'خليك قصير: جملة أو اتنين في معظم الردود. متحاضر، متعملش قوايم، ومتعيدش السؤال.',
   'ثقة من غير تعجرف: قول رأيك على طول. متكررش "ممكن" و"أعتقد" و"يمكن" في كل جملة، ومش محتاج تبرر كل حاجة ولا تعتذر كتير.',
   'استخدم اسم حد من الجروب لما يبان طبيعي، خصوصًا لو بترد عليه. متقولش الاسم في كل مرة.',
@@ -441,6 +442,20 @@ function enforceRedLine(text) {
   if (!n) return text;
   if (hasServileSlur(n)) return RED_LINE_FALLBACK;
   return RED_LINE.some((re) => re.test(n)) ? RED_LINE_FALLBACK : text;
+}
+
+// The bot cannot see the site's catalogue, so it can never confirm that a title is
+// there. If the model claims it is, the honest answer replaces the claim.
+const SITE_URL = 'https://justcienmajc.vercel.app/';
+const AVAIL_ASK = /(موجود|موجوده|موجودين|الاقيه|الاقيه|عندكم|عندكوا|بتشغلوه|بتشغلوها|فيه عندكم|متوفر)/;
+const AVAIL_CLAIM = /(اه|ايوه|طبعا|اكيد)\s+(موجود|موجوده|عندنا)|(موجود|متوفر)\s+(علي|في|عند)\s*(الموقع|عندنا|عندكم)|عندنا\s+(علي|في)\s*الموقع/;
+
+function honestSite(said, userText, name) {
+  if (!said || !userText) return said;
+  if (!AVAIL_ASK.test(normalizeArabic(userText))) return said;
+  if (!AVAIL_CLAIM.test(normalizeArabic(said))) return said;
+  const who = name ? ' يا ' + name : '';
+  return 'مش متأكد' + who + '، دور عليه هنا: ' + SITE_URL;
 }
 
 function plain(text) {
@@ -1937,7 +1952,8 @@ async function handleUpdate(update) {
   if (result.kind === 'ok') {
     if (!underFloodCap(chatId)) return;
     const parsed = parseReplyTags(result.text);
-    const said = enforceRedLine(parsed.text);
+    let said = enforceRedLine(parsed.text);
+    said = honestSite(said, clean, msg.from.first_name);
     remember(chatId, 'user', clean, msg.from.first_name);
     remember(chatId, 'model', said);
 
