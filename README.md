@@ -85,3 +85,27 @@ its own.
 The bot has to be an administrator in the group, with the matching rights
 (delete messages, restrict members, pin messages). Without them it says so in
 plain words instead of failing silently.
+
+### Natural-language admin actions (v3)
+
+He does not have to type commands. Reply to a message and say it plainly, and
+the same guard runs first: the sender must be a creator or administrator of
+that group, there must be a replied-to message, and the bot must be an admin
+with the matching right.
+
+| Say (reply to the message) | Action |
+| --- | --- |
+| امسح دي / امسح الرسالة دي / شيلها / احذفها / delete this / remove | delete |
+| اطرده / اطرده من الجروب / بره / شيله من الجروب / kick him | kick |
+| احظره / حظره / اعمله بلوك / ban him | ban |
+| اسكته / اكتمه / اسكت / mute | mute (default 1h) |
+| فك الكتم / فكك / unmute | unmute |
+| ثبتها / ثبت دي / بينها / pin it | pin |
+
+Safety rules in the matcher, so free text cannot quietly moderate:
+- the message must be short and start with the imperative; a sentence that
+  merely mentions the word does nothing
+- a question does nothing
+- "شيله" on its own is ambiguous, so it asks which one he means
+- "اسكت يا عم" said to a person does nothing
+- without a replied-to message nothing happens at all
