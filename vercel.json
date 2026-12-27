@@ -1,0 +1,4 @@
+{
+  "rewrites": [{ "source": "/", "destination": "/api/webhook" }],
+  "functions": { "api/webhook.js": { "maxDuration": 30 } }
+}
