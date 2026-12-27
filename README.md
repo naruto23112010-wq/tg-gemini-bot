@@ -65,3 +65,23 @@ then Deploys -> Trigger deploy.
 
 The Vercel variant (`api/webhook.js` + `vercel.json`) is kept as-is and still
 works if a Vercel project is ever created for this repo.
+
+## Admin commands (v2)
+
+They act on the message being replied to, and only run for a creator or
+administrator of that group (checked with `getChatMember` before anything
+happens). Anyone else gets a short refusal, and the model never moderates on
+its own.
+
+| Command | Arabic aliases | What it does |
+| --- | --- | --- |
+| `/del` | `/مسح` `/امسح` `/حذف` `/احذف` | deletes the replied-to message |
+| `/kick` | `/اطرد` `/طرد` | removes the replied-to member (ban then unban) |
+| `/ban` | `/احظر` `/حظر` `/بان` | bans the replied-to member |
+| `/mute [duration]` | `/اسكت` `/كتم` `/ميوت` | mutes, default 1 hour, e.g. `/mute 2h`, `/mute 30m` |
+| `/unmute` | `/فك` | lifts a mute |
+| `/pin` | `/ثبت` `/بين` | pins the replied-to message |
+
+The bot has to be an administrator in the group, with the matching rights
+(delete messages, restrict members, pin messages). Without them it says so in
+plain words instead of failing silently.
