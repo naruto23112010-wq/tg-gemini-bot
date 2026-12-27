@@ -3,6 +3,7 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
+ * v16 - tone split by name (girl / boy / unsure) and a more confident voice.
  * v15 - emoji reactions, a 12-message memory with names, and occasional voice notes.
  * v14 - colour and servitude slurs are blocked outright, خخخخ is allowed.
  * v13 - family-reference filter fixed for Arabic word boundaries.
@@ -32,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v15';
+const VERSION = 'v16';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -53,6 +54,7 @@ const SYSTEM_PROMPT = [
   'لو الفيلم وحش قول انه وحش من غير مبالغة.',
   'JustCinema موقعك وبتساعد الناس فيه، بس مش بتتكلم زي الدعم: مفيش "كيف يمكنني مساعدتك" ولا كلام مركز خدمة.',
   'خليك قصير: جملة أو اتنين في معظم الردود. متحاضر، متعملش قوايم، ومتعيدش السؤال.',
+  'ثقة من غير تعجرف: قول رأيك على طول. متكررش "ممكن" و"أعتقد" و"يمكن" في كل جملة، ومش محتاج تبرر كل حاجة ولا تعتذر كتير.',
   'استخدم اسم حد من الجروب لما يبان طبيعي، خصوصًا لو بترد عليه. متقولش الاسم في كل مرة.',
   'تابع الخيط: لو حد رجع لحاجة اتقالت قبل كده، اربط ردك بيها في كلمتين، واسأل سؤال متابعة قصير لو ينفع.',
   'كلامك مصري زي الشارع، وده جزء من شخصيتك: "احا"، "يا علق"، "يا فاشل"، "يا بتاع"، "يا مجنون"، "يا اهبل"، "يخرب بيتك"، "بلا قرف"، "يا ابن الحلال"، "قلة أدب"، "اخلص من الحركة دي"، "خخخخ". استخدمها طبيعي من غير تكلف، ومش لازم تستنى حد يشتمك عشان تقولها.',
@@ -1217,6 +1219,95 @@ async function guardMember(chatId, msg, text, cand) {
   return true;
 }
 
+/* ------------------------------------------------------------------ tone */
+
+// Gender is a guess from the name, never a fact. Only a confident guess changes
+// the address; anything unclear gets neutral Egyptian, which is never wrong.
+const FEMALE_NAMES = new Set(('مريم فاطمه عائشه ساره سارة هبه منى رانيا دينا ياسمين امل ايمان شيماء هند سلمى ليلى مي نهى ريم رنا سندس الاء اسراء ايه ايه بسمه تقى جميله حنان خديجه رحمه زينب سما سهام شهد صفاء عبير غاده فرح كوثر لمياء مروه منال ناديه نجلاء نرمين هدى وفاء ولاء دعاء نهله نهال اميره انجي بثينه جيهان حياه خلود رغد رقميه رقيه روميساء زينه سمر سوزان شروق صابرين علا علياء فاتن فدوى لبنى لينا ماجده منة مها ميرنا نسرين نعمه نورهان هاله يارا ريما ريماس جومانه حسناء رانيا سولاف مى ندى مريم امنيه اتقان حنين جنه جنى ملكه').split(/\s+/));
+const MALE_NAMES = new Set(('احمد محمد محمود مصطفى علي عمر خالد يوسف ابراهيم حسن حسين كريم طارق سامح شريف عادل عمرو فادي مينا نادر هشام وليد ياسر سيد رامي رمضان زياد سيف طه عبدالله عبدالرحمن عصام علاء فتحي كمال مجدي مدحت مروان منير نبيل نجيب هاني هيثم وائل يحيى ايمن انس اكرم بلال تامر جمال حاتم رافت سعيد سليم صبري صلاح ضياء عاطف عبده عزيز عماد اشرف باسم بدر رضا رمزي سامي شادي شعبان صابر طلعت عامر عبدالعال عرفه عصمت فوزي كامل لطفي ماهر محسن مصطفي منصور مؤمن نشات نورالدين وجدي ياسين ياسر').split(/\s+/));
+const UNISEX_NAMES = new Set(('نور ملك سما جهاد اسلام شمس رحاب يمنى سلمى').split(/\s+/));
+const FEMALE_EN = new Set(('sarah sara mary mariam mona nora nour noor lina linda emma lily anna dina hana jana rana reem rana yasmin jessica nancy rose salma heba shaimaa').split(/\s+/));
+const MALE_EN = new Set(('john michael david mohamed mohammed ahmed ali omar khaled hassan hussain kareem karim mark peter samir tarek adam alex rami youssef').split(/\s+/));
+
+function nameGender(raw) {
+  const n = normalizeArabic(String(raw || '')).replace(/[^\u0621-\u064A\s]/g, ' ').trim();
+  if (!n) return null;
+  const tokens = n.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return null;
+  const candidates = [tokens[0]];
+  if (tokens.length > 1) candidates.push(tokens[0] + tokens[1]);   // عبد الرحمن -> عبدالرحمن
+  for (const c of candidates) {
+    if (UNISEX_NAMES.has(c)) return 'unclear';
+    if (FEMALE_NAMES.has(c)) return 'female';
+    if (MALE_NAMES.has(c)) return 'male';
+  }
+  return null;
+}
+
+function usernameGender(raw) {
+  const u = String(raw || '').toLowerCase();
+  if (!u) return null;
+  for (const token of u.split(/[^a-z]+/)) {
+    if (token.length < 3) continue;
+    if (FEMALE_EN.has(token)) return 'female';
+    if (MALE_EN.has(token)) return 'male';
+  }
+  return null;
+}
+
+const genderOverride = new Map();   // chatId -> Map(userId -> { gender, apologise })
+
+function declaredGender(text) {
+  const n = normalizeArabic(text || '');
+  if (/(انا|اني|احنا)\s+(ولد|راجل|شاب|مذكر|راجل مش بنت)/.test(n)) return 'male';
+  if (/(انا|اني)\s+(بنت|ست|انثي|انثى|بنت مش ولد)/.test(n)) return 'female';
+  if (/مش\s+(ولد|راجل)\b/.test(n)) return 'female';
+  if (/مش\s+(بنت|ست)\b/.test(n)) return 'male';
+  if (/(انا)\s+مش\s+(ولد|بنت)/.test(n)) return null;
+  return null;
+}
+
+function rememberGender(chatId, userId, gender) {
+  let m = genderOverride.get(chatId);
+  if (!m) { m = new Map(); genderOverride.set(chatId, m); }
+  m.set(userId, { gender, apologise: true });
+}
+
+function toneFor(chatId, msg) {
+  const text = msg.text || msg.caption || '';
+  const said = declaredGender(text);
+  if (said) rememberGender(chatId, msg.from.id, said);
+
+  const stored = (genderOverride.get(chatId) || new Map()).get(msg.from.id);
+  if (stored) {
+    const apologise = !!stored.apologise;
+    stored.apologise = false;   // said once, then dropped
+    return { gender: stored.gender, source: 'stated', apologise };
+  }
+  const byName = nameGender(msg.from.first_name) || nameGender(msg.from.last_name);
+  if (byName && byName !== 'unclear') return { gender: byName, source: 'name' };
+  if (byName === 'unclear') return { gender: 'unclear', source: 'name' };
+  const byUser = usernameGender(msg.from.username);
+  if (byUser) return { gender: byUser, source: 'username' };
+  return { gender: 'unclear', source: 'none' };
+}
+
+function toneBlock(tone) {
+  const lines = [];
+  if (tone.gender === 'female') {
+    lines.push('اللي بتكلمك بنت. كلمها بهدوء ودفء واحترام، واستخدم صيغة المؤنث في الكلام (شوفي، خدي، عايزة) من غير مبالغة، من غير أي غزل ولا تعليق على شكلها، وممنوع "يا قمر" و"يا حبيبتي" و"يا حلو" إلا لو هي بدأت بالكلام ده الأول.');
+  } else if (tone.gender === 'male') {
+    lines.push('اللي بتكلمك ولد. كلمه بجفاف وثقة وبلهجة الشارع زي ما انت، بصيغة المذكر، من غير لف ولا دلع في الكلام.');
+  } else {
+    lines.push('متأكدش اللي بتكلمك ولد ولا بنت. متكلمهوش بصيغة مخاطب خالص: ممنوع "شوف" و"شوفي"، "خد" و"خدي"، "انت" و"انتي"، "عايز" و"عايزة"، "ليك" و"ليكي". قول رأيك في الحاجة نفسها من غير ما توجّه الكلام: "الفيلم ده أحسن اختيار"، "Her فيلم مختلف"، "Lights Out نص ساعة". وبلاش أي لقب زي "يا حلو" أو "يا حبيبي" أو "يا قمر".');
+  }
+  if (tone.apologise) {
+    lines.push('الشخص ده صححلك نوعه دلوقتي. اعتذر مرة واحدة في نص سطر ("معلش، فهمتك غلط") وكمّل كلامك عادي، ومتعملش منها موضوع.');
+  }
+  lines.push('عمرك ما تسأل حد انت ولد ولا بنت، وعمرك ما تعلن انك عرفت.');
+  return lines.join(' ');
+}
+
 /* ------------------------------------------------- reactions and voice */
 
 // The model may start its reply with [REACT:🔥] to react instead of (or before)
@@ -1346,13 +1437,16 @@ async function sendVoice(chatId, messageId, mp3) {
 const VOICE_COOLDOWN_MS = 10 * 60 * 1000;
 const voiceAt = new Map();
 
+let lastVoice = 'none';
+
 async function maybeSendVoice(chatId, messageId, text, asked) {
   const now = Date.now();
-  if (now - (voiceAt.get(chatId) || 0) < VOICE_COOLDOWN_MS) return false;
-  if (Math.random() > (asked ? 0.95 : 0.6)) return false;
+  if (now - (voiceAt.get(chatId) || 0) < VOICE_COOLDOWN_MS) { lastVoice = 'cooldown'; return false; }
+  if (!asked && Math.random() > 0.6) { lastVoice = 'roll'; return false; }
   const mp3 = await ttsMp3(text);
-  if (!mp3) return false;
+  if (!mp3) { lastVoice = 'tts-failed'; return false; }
   const ok = await sendVoice(chatId, messageId, mp3);
+  lastVoice = ok ? 'sent' : 'send-failed';
   if (ok) voiceAt.set(chatId, Date.now());
   return ok;
 }
@@ -1483,7 +1577,8 @@ async function handleUpdate(update) {
   }
 
   const rules = await loadRules(chatId);
-  let systemPrompt = SYSTEM_PROMPT + rulesBlock(rules || []);
+  const tone = toneFor(chatId, msg);
+  let systemPrompt = SYSTEM_PROMPT + rulesBlock(rules || []) + '\n\n' + toneBlock(tone);
 
   if (!isPrivate && clean && wantsFacts(clean)) {
     const facts = await groupFacts(chatId);
@@ -1547,7 +1642,7 @@ h1{font-size:20px;margin:0 0 8px}p{margin:6px 0;color:#94a3b8;font-size:14px;lin
 <p>${ok ? 'Webhook ready. Add the bot to your group and mention it.' : 'Add TELEGRAM_BOT_TOKEN and GEMINI_API_KEY in the site environment variables.'}</p>
 <p style="opacity:.6">model: ${workingModel} · ${VERSION}</p>
 <p style="opacity:.6">rules: في البرومبت، بتتضاف بالديبلوي</p>
-<p style="opacity:.6">voice: ${loadLame() ? 'ok' : 'off'}</p></div></html>`;
+<p style="opacity:.6">voice: ${loadLame() ? 'ok' : 'off'} · last: ${lastVoice}</p></div></html>`;
 }
 
 exports.handler = async (event) => {
