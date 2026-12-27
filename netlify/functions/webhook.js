@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v19';
+const VERSION = 'v20';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1476,16 +1476,19 @@ async function maybeSendVoice(chatId, messageId, text, asked) {
 
 /* ------------------------------------------------------ automatic moderation */
 
-// Only clear cases, and only reversible actions: delete, mute for ten minutes,
-// then a kick if the same person does it again inside an hour. Never a ban, never
-// in private, never for an insult aimed at the bot, never on the allowed register.
-const AUTO_MUTE_SECONDS = 10 * 60;
+// Only clear cases, and only reversible actions: delete the message, then a short
+// mute that grows, then a kick if the same person carries on inside an hour. Never
+// a ban, never in private, never on the allowed register.
+const AUTO_STEPS = [
+  { secs: 60, label: 'دقيقة' },
+  { secs: 5 * 60, label: '٥ دقايق' }
+];
 const AUTO_REPEAT_WINDOW_MS = 60 * 60 * 1000;
 
 // Insults aimed at the bot are answered first, not moderated: a bot that mutes on
 // the first "بوت فاشل" looks thin-skinned. The same person again inside an hour gets
-// the delete and the mute, and the third time the kick. Hard slurs and family or
-// religion curses skip the verbal step and go straight to delete and mute.
+// the delete and the short mute, then the longer one, then the kick. Hard slurs and
+// family or religion curses skip the verbal step and start at the first mute.
 const BOT_INSULT_WORDS = /(فاشل|فاشله|غبي|غبيه|تافه|تافهه|اهبل|مجنون|مجنونه|بليد|عبيط|سخيف|مش\s+بتفهم|مش\s+فاهم|بتفهم\s+ولا|مش\s+نافع|ملوش\s+لازمه)/;
 const pendingBotInsult = new Map();   // chatId -> true, consumed by the reply path
 
@@ -1576,15 +1579,15 @@ async function autoModerate(chatId, msg, text, cand, bot) {
   const now = Date.now();
   const state = await autoState(chatId, msg.from.id);
   const withinHour = state.firstAt && now - state.firstAt < AUTO_REPEAT_WINDOW_MS;
-  const count = withinHour ? state.count : 0;
+  const step = withinHour ? (state.step || 0) : 0;
   const who2 = msg.from.first_name || msg.from.username || 'العضو';
 
   // Already kicked inside the window: nothing more to do.
   if (withinHour && state.kicked) return true;
 
   // First mild insult at the bot: a hard answer, no moderation.
-  if (atBot && severity === 1 && count === 0) {
-    await saveAutoState(chatId, msg.from.id, { count: 1, firstAt: now });
+  if (atBot && severity === 1 && step === 0 && !(withinHour && state.verbal)) {
+    await saveAutoState(chatId, msg.from.id, { step: 0, verbal: true, firstAt: now });
     pendingBotInsult.set(chatId, true);
     await logAutoAction(chatId, {
       userId: msg.from.id,
@@ -1597,19 +1600,20 @@ async function autoModerate(chatId, msg, text, cand, bot) {
     return false;
   }
 
-  const kickAt = atBot && severity === 1 ? 2 : 1;
-
-  if (withinHour && count >= kickAt) {
+  if (step >= AUTO_STEPS.length) {
     const banned = await tg('banChatMember', { chat_id: chatId, user_id: msg.from.id });
     if (banned && banned.ok) {
       await tg('unbanChatMember', { chat_id: chatId, user_id: msg.from.id, only_if_banned: true });
       await reply(chatId, msg.message_id, `اتطرد ${who2} من الجروب`);
-      await saveAutoState(chatId, msg.from.id, { count: count + 1, firstAt: state.firstAt || now, kicked: true });
+      await saveAutoState(chatId, msg.from.id, { step: step + 1, verbal: !!state.verbal, firstAt: state.firstAt || now, kicked: true });
       await logAutoAction(chatId, { userId: msg.from.id, who: who2, action: 'kick', at: now, text: String(text).slice(0, 300), messageId: msg.message_id });
       return true;
     }
     return false;
   }
+
+  const plan = AUTO_STEPS[step];
+  const until = Math.floor(now / 1000) + plan.secs;
 
   const deleted = await tg('deleteMessage', { chat_id: chatId, message_id: msg.message_id });
   const muted = await tg('restrictChatMember', {
@@ -1617,7 +1621,7 @@ async function autoModerate(chatId, msg, text, cand, bot) {
     user_id: msg.from.id,
     permissions: mutePermissions(false),
     use_independent_chat_permissions: true,
-    until_date: Math.floor(now / 1000) + AUTO_MUTE_SECONDS
+    until_date: until
   });
 
   const delOk = !!(deleted && deleted.ok);
@@ -1625,17 +1629,18 @@ async function autoModerate(chatId, msg, text, cand, bot) {
   if (!delOk && !muteOk) return false;
 
   let line;
-  if (delOk && muteOk) line = `اتمسحت رسالة ${who2} واتكتم ١٠ دقايق`;
+  if (delOk && muteOk) line = `اتمسحت رسالة ${who2} واتكتم ${plan.label}`;
   else if (delOk) line = `اتمسحت رسالة ${who2}`;
-  else line = `اتكتم ${who2} ١٠ دقايق`;
+  else line = `اتكتم ${who2} ${plan.label}`;
   await reply(chatId, msg.message_id, line);
 
-  await saveAutoState(chatId, msg.from.id, { count: count + 1, firstAt: state.firstAt || now });
+  await saveAutoState(chatId, msg.from.id, { step: step + 1, verbal: !!state.verbal, firstAt: state.firstAt || now });
   await logAutoAction(chatId, {
     userId: msg.from.id,
     who: who2,
     action: delOk && muteOk ? 'delete+mute' : delOk ? 'delete' : 'mute',
-    until: muteOk ? Math.floor(now / 1000) + AUTO_MUTE_SECONDS : null,
+    seconds: muteOk ? plan.secs : null,
+    until: muteOk ? until : null,
     at: now,
     text: String(text).slice(0, 300),
     messageId: msg.message_id
