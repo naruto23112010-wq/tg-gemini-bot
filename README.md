@@ -127,3 +127,24 @@ the reply contains one of those emoji, the reply is 200 characters or less, and
 that chat has not had a sticker in the last 10 minutes. Serious, long or
 emoji-free answers never get one. If a set disappears or the send fails, the
 text has already gone out and the sticker is simply skipped.
+
+## Mute durations (v6)
+
+`/mute` and "اسكته" take an optional duration: `30s`, `45s`, `60s`, `2m`, `1h`,
+`1d`, or in Arabic `30 ثانية`, `دقيقة`, `نص دقيقة`, `دقيقتين`, `ساعة`, `ساعتين`,
+`يوم`. With no duration it is one hour.
+
+Telegram's own rule: "If the user is restricted for more than 366 days or less
+than 30 seconds from the current time, they are considered to be restricted
+forever." So the code clamps the floor at 35 seconds, not 30: the request is
+sent a moment after the date is computed, and 30 seconds minus network latency
+would land under Telegram's cliff and become a permanent mute. The reply always
+states the real duration, e.g. "اتكتم لمدة 35 ثانية".
+
+## Persona (v6)
+
+The system prompt defines كارف as a film-nerd friend in the group rather than an
+assistant: Egyptian, short, dry humour, opinions, picks one film and says why,
+admits a bad film is bad, never sounds like support, never invents outages on
+JustCinema, drops the jokes when someone is upset, and only says it is a bot if
+asked directly.
