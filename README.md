@@ -46,3 +46,20 @@ Manual webhook check:
 - `api/webhook.js` - the whole bot: Telegram update handling, Gemini call,
   per-chat context, self-registering webhook, status page on GET /.
 - `vercel.json` - routes / to the function, 30s max duration.
+
+## Netlify deployment (current host)
+
+The bot also runs on Netlify Functions, which is the deployed variant:
+
+- `netlify/functions/webhook.mjs` - the Netlify function, endpoint `/api/webhook`
+  (self-registers the webhook on the first GET).
+- `public/index.html` - static status page at `/`.
+- `netlify.toml` - publish dir and functions directory, no build command.
+
+Env vars on Netlify, same names: `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`
+(optional `GEMINI_MODEL`, `WEBHOOK_SECRET`). Set them in
+Site configuration -> Environment variables, mark them as secret values,
+then Deploys -> Trigger deploy.
+
+The Vercel variant (`api/webhook.js` + `vercel.json`) is kept as-is and still
+works if a Vercel project is ever created for this repo.
