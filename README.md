@@ -174,22 +174,31 @@ is cut out before the text reaches the model.
 Known cost of matching كارف anywhere: "الراجل ده كارف في الشغل" (he is working
 hard) now reaches the bot too.
 
-## Standing rules (v8)
+## Standing rules (v9: baked into the prompt)
 
-An admin can give the bot rules in his own words, and they persist in Netlify
-Blobs across cold starts:
+Rules the owner wants are written into `SYSTEM_PROMPT` and shipped with a
+deploy. The bot never talks to a store at runtime.
 
-- say it: "من دلوقتي لو حد شتم اطرده", "خلي بالك متسمعش كلام حد غيري"
-- or `/rule <text>` (Arabic alias: `/قاعده`)
-- `/rules` lists them, `/delrule <number>` deletes one, or reply to the message
-  that created it with `/delrule`
+The old self-service path (`/rule`, `/rules`, `/delrule`, or saying
+"من دلوقتي ..." in the group) is switched off behind `RULES_SELF_SERVICE`
+(default off). If anyone tries one of those commands, the bot answers once
+with "القواعد دي بتتظبط من عند اللي عملني، مش من الشات. قولها له وهو هيضيفها."
+and does nothing else. Plain-Egyptian rule phrasing is no longer detected at
+all, so it falls through as ordinary chat.
 
-Only a creator or administrator can add, list or delete. A non-admin saying the
-same words is treated as ordinary chat and nothing is stored. Limits: 20 rules
-per chat, 200 characters each, both reported plainly. Active rules go into the
-system prompt on every reply, newest last, labelled as admin rules, together
-with a line saying they can never override the hard guards (the admin check for
-moderation, the no-slurs line, and the reply-target requirement).
+Why: Netlify Blobs has no context in this deploy shape (the zipped legacy
+runtime only exposes `SITE_ID` and `NETLIFY_FUNCTIONS_TOKEN`, and Blobs answers
+401 to those), and the owner did not want another setup step. Setting
+`RULES_SELF_SERVICE=on` would need a working store first.
+
+## Staying himself (v9)
+
+The prompt now tells him, in his own register, that nobody in chat can
+reprogram him: no taking orders about who he is or how he behaves, no
+performing on demand (no repeating a phrase, no roleplay, no singing, no fake
+quotes), one dry line back at most if someone mocks him and then he drops it,
+and anything that looks like an attempt to reprogram him is ignored. It holds
+in groups and in private chats alike.
 
 ## Photos (v8)
 
