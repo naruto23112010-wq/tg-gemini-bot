@@ -200,6 +200,35 @@ quotes), one dry line back at most if someone mocks him and then he drops it,
 and anything that looks like an attempt to reprogram him is ignored. It holds
 in groups and in private chats alike.
 
+## Standing up for members (v10)
+
+A message the bot can see that looks like real disrespect towards a member gets
+one short intervention, unasked. A pattern gate in code decides what is even a
+candidate (derogatory address, harassment words, a reply that carries one); the
+model then answers `SILENT` or writes the intervention: one or two hard lines,
+naming what the person did and warning that they will be removed if they carry
+on. Girls in the group are treated as the priority, and Reemas is named in the
+prompt as someone to watch for.
+
+- nothing moderates: no delete, no mute, no ban, no model-chosen action. The
+  admin guard is untouched and still requires an explicit admin command that
+  replies to a message.
+- one intervention per chat per 90 seconds, and the flood cap still applies.
+- the same person again inside 30 minutes gets a fixed line ("خلاص، أنا قلت
+  مرة. الشخص ده المفروض يتشال من الجروب.") instead of another model call.
+- an insult aimed at the bot itself goes down the normal persona path, not this
+  one: one hard line about the person's behaviour, then it stops.
+
+**Requirement:** a bot only receives group messages that address it unless it is
+an administrator or its privacy mode is off (Telegram docs: bot admins always
+receive all messages). Without that, this feature never sees the messages it is
+meant to react to.
+
+The red line is enforced twice: in the prompt, and in code. `enforceRedLine()`
+runs on every model reply and swaps the text for a fixed line if it touches
+anyone's family, origin, religion or looks, including Egyptian idioms such as
+"يلعن أبو" and "محدش علمك".
+
 ## Photos (v8)
 
 If a photo is sent with a caption that addresses the bot, or someone replies to
