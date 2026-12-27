@@ -3,5 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "description": "Telegram group bot that answers with Gemini on Vercel serverless",
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.15"
+  }
 }
