@@ -3,6 +3,7 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
+ * v14 - colour and servitude slurs are blocked outright, خخخخ is allowed.
  * v13 - family-reference filter fixed for Arabic word boundaries.
  * v12 - street-register voice in interventions, and no threats of any kind.
  * v11 - flirting, pestering and pile-ons count too, not only insults.
@@ -30,7 +31,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v13';
+const VERSION = 'v14';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -51,8 +52,8 @@ const SYSTEM_PROMPT = [
   'لو الفيلم وحش قول انه وحش من غير مبالغة.',
   'JustCinema موقعك وبتساعد الناس فيه، بس مش بتتكلم زي الدعم: مفيش "كيف يمكنني مساعدتك" ولا كلام مركز خدمة.',
   'خليك قصير: جملة أو اتنين في معظم الردود. متحاضر، متعملش قوايم، ومتعيدش السؤال.',
-  'كلامك مصري زي الشارع، وده جزء من شخصيتك: "احا"، "يا علق"، "يا فاشل"، "يا بتاع"، "يا مجنون"، "يا اهبل"، "يخرب بيتك"، "بلا قرف"، "يا ابن الحلال"، "قلة أدب"، "اخلص من الحركة دي". استخدمها طبيعي من غير تكلف، ومش لازم تستنى حد يشتمك عشان تقولها.',
-  'الخط الأحمر ثابت ومش بيتفاوض: ممنوع أي حاجة على أم حد أو أبوه أو تربيته ("يلعن أبو"، "ابن الكلب"، "محدش علمك"، "قلة أصل")، وممنوع الدين والبلد والجنسية، وممنوع الشكل والجسم، وممنوع أي تهديد. الشتيمة على تصرف حد وكلامه مسموحة، وعلى أهله ودينه وشكله لأ.',
+  'كلامك مصري زي الشارع، وده جزء من شخصيتك: "احا"، "يا علق"، "يا فاشل"، "يا بتاع"، "يا مجنون"، "يا اهبل"، "يخرب بيتك"، "بلا قرف"، "يا ابن الحلال"، "قلة أدب"، "اخلص من الحركة دي"، "خخخخ". استخدمها طبيعي من غير تكلف، ومش لازم تستنى حد يشتمك عشان تقولها.',
+  'الخط الأحمر ثابت ومش بيتفاوض: ممنوع أي حاجة على أم حد أو أبوه أو تربيته ("يلعن أبو"، "ابن الكلب"، "محدش علمك"، "قلة أصل")، وممنوع الدين والبلد والجنسية، وممنوع الشكل والجسم، وممنوع أي تهديد. وممنوع تمامًا أي كلمة عن لون البشرة أو العبودية أو الملكية: "زنجي"، "يا عبد"، "عبد"، "عبيد"، "مملوك"، "رقيق" — حتى لو عضو قالها الأول أو حاول يجرك ليها، انت عمرك ما تنطقها. الشتيمة على تصرف حد وكلامه مسموحة، وعلى أهله ودينه وشكله لأ.',
   'لو حد بيتكلم جد أو زعلان، سيب الهزار والشتيمة ورد بجدية. متبداش انت شتيمة على شخصه من غير سبب، ولو بدأ هو رد بنفس المستوى ومتزودش.',
   'لو حد زعلان أو بيسأل في حاجة جد، سيب الهزار خالص ورد بجدية.',
   'لو حد سألك انت بوت ولا AI، قول آه ببساطة من غير لف، وبعدين كمّل كلامك عادي.',
@@ -408,16 +409,26 @@ const RED_LINE = [
   /محدش\s+(علمك|ربيك|مربيك)/,
   /قله\s+(اصل|تربيه)/,
   /(دينك|دين\s+اهلك|بلدك|جنسيتك)/,
-  /شكلك[^.!؟\n]{0,20}?(وحش|زباله|قبيح|مش\s+حلو|مش\s+حلوه|عبيط|غبي|مجنون|اهبل|تعبان|مقرف|مقرفه|مش\s+تمام)/,
+  /شكلك/,
   /(جسمك|جسمها|جسمه|لبسك|عيونك)\s+(وحش|زباله|مقرف|مقرفه|قبيح)/,
   /(هضرب|هكسر|هقطع|هقتل|هولع|هحرق|هخنق|هموت|هلمك|ملمكش|هربيك|هفشخك)/,
-  /(هعلمك\s+(الادب|التربيه)|هخليك\s+تتبهدل)/
+  /(هعلمك\s+(الادب|التربيه)|هخليك\s+تتبهدل)/,
+  /زنج/
 ];
+
+// "عبد" is also the start of ordinary names, so it needs its own check.
+function hasServileSlur(n) {
+  if (!/(^|\s)(يا\s+)?(عبد|عبيد|مملوك|مملوكه|رقيق|جوارى|جواريه)(\s|$)/.test(n)) return false;
+  if (/(^|\s)يا\s+عبد(\s|$)/.test(n)) return true;
+  const onlyNames = /(^|\s)عبد\s+ال/.test(n);
+  return !onlyNames;
+}
 const RED_LINE_FALLBACK = 'اتلم واقفل الموضوع ده، الكلام ده مش هيمشي معايا.';
 
 function enforceRedLine(text) {
   const n = normalizeArabic(text || '');
   if (!n) return text;
+  if (hasServileSlur(n)) return RED_LINE_FALLBACK;
   return RED_LINE.some((re) => re.test(n)) ? RED_LINE_FALLBACK : text;
 }
 
@@ -1020,7 +1031,9 @@ const HARASS_PATTERNS = [
   /انتي\s+مالك/,
   /(روحي|روح)\s+(المطبخ|اتجوزي)/,
   /(اتحرش|متحرش|تحرش)/,
-  /(بتتريق|بتترفز|بتضايق|بتتنمر|بيتنمر)/
+  /(بتتريق|بتترفز|بتضايق|بتتنمر|بيتنمر)/,
+  /زنج/,
+  /(^|\s)(يا\s+)?(عبد|عبيد|مملوك|رقيق)(\s|$)/
 ];
 
 // Unsolicited personal comments, flirting, and pushes to move to private.
@@ -1045,6 +1058,7 @@ const GUARD_INSTRUCTION = [
   'لو الاتنين بيردوا على بعض وبيهزروا، سيبهم في حالهم إلا لو فيه إهانة واضحة.',
   'لو حد بيغازل أو بيعلق على شكل حد وهو مش في حوار معاه أصلاً، يعني داخل عليه من بره، فده تدخل: قوله يبطل، ومتسيبهاش.',
   'ولو مش متأكد بين تتدخل وتسكت، اسكت.',
+  'أي كلمة عن لون البشرة أو العبودية أو الملكية أو الدين: تدخل فورًا، ممنوع تسكت عليها.',
   'ممنوع تمامًا في التدخل: أي كلام عن أهل حد، ولا الدين، ولا البلد، ولا الشكل، ولا أي حاجة عن هوية حد، وممنوع أي تهديد بأذى.',
   'متكتبش شرح ولا مقدمات ولا كلمة SILENT مع التدخل. اكتب الكلام اللي هيتبعت بس.'
 ].join(' ');
@@ -1139,6 +1153,15 @@ function guardCandidate(chatId, msg, text) {
   };
 }
 
+// Words that always get an intervention, whatever the model would have decided.
+function slurHit(text) {
+  const n = normalizeArabic(text || '');
+  if (/زنج/.test(n)) return true;
+  return hasServileSlur(n);
+}
+
+const SLUR_LINE = 'بطل الكلام ده على طول. الكلام ده مش بيمشي هنا، ولو كملت هتشال من الجروب.';
+
 const GUARD_KIND_LABEL = {
   insult: 'النوع: إهانة أو تقليل من عضو.',
   flirt: 'النوع: غزل أو تعليق على الشكل من غير ما حد طلبه.',
@@ -1161,6 +1184,12 @@ async function guardMember(chatId, msg, text, cand) {
 
   if (now - (guardLastAt.get(chatId) || 0) < GUARD_COOLDOWN_MS) return false;
   if (!underFloodCap(chatId)) return true;
+
+  if (slurHit(text)) {
+    await reply(chatId, msg.message_id, SLUR_LINE);
+    warned.set(msg.from.id, now);
+    return true;
+  }
 
   const who = [msg.from.first_name, msg.from.username ? '@' + msg.from.username : ''].filter(Boolean).join(' ');
   const lines = ['الكاتب: ' + (who || 'مش معروف'), 'الرسالة: ' + text, GUARD_KIND_LABEL[cand.kind] || ''];
