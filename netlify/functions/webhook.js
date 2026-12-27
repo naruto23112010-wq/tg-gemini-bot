@@ -3,7 +3,8 @@
 /**
  * Telegram bot on Netlify Functions, powered by the Gemini API (free tier).
  *
- * v2 - adds admin moderation commands and an Egyptian-colloquial voice.
+ * v3 - admin actions from natural Egyptian/Arabic phrasing as well as slash
+ *      commands, always behind the same hard admin guard.
  *
  * Behaviour
  *  - private chat: answers every text message
@@ -21,7 +22,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v2';
+const VERSION = 'v3';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -76,6 +77,74 @@ const ALIAS_LOOKUP = (() => {
   }
   return map;
 })();
+
+/* Natural-language admin intent. Deliberately conservative: the message has to
+   be short, has to start with the imperative, and must not be a question. When
+   it could be two different actions we ask instead of guessing. */
+const NL_PATTERNS = [
+  { action: 'unmute', res: [
+    /^(فك الكتم|فكك|فكه|الغي الكتم|الغى الكتم|unmute)( |$)/
+  ] },
+  { action: 'mute', res: [
+    /^(اسكت|اكتم|كتم|ميوت|mute|shut up)$/,
+    /^(اسكته|اسكتيه|اكتمه|كتمه)( |$)/,
+    /^خليه يسكت( |$)/
+  ] },
+  { action: 'ban', res: [
+    /^(احظر|احظره|حظر|بانه|بان|بلوك|ban|block)( |$)/,
+    /^اعمله بلوك( |$)/
+  ] },
+  { action: 'kick', res: [
+    /^(اطرد|اطرده|اطردها|اطردي|طرد|طرده|اخرج|اخرجه|اطلع|اطلعه|kick)( |$)/,
+    /^بره( من الجروب)?$/,
+    /^خليه بره( من الجروب)?$/,
+    /^شيله?\s+من\s+الجروب( |$)/
+  ] },
+  { action: 'pin', res: [
+    /^(ثبت|ثبتها|ثبته|ثبت دي|ثبت الرساله|بينها|بين دي|pin)( |$)/
+  ] },
+  { action: 'del', res: [
+    /^(امسح|امسحي|امسحها|امسح دي|امسح الرساله|مسح|مسحها|احذف|احذفي|حذف|delete|del|remove)( |$)/,
+    /^شيل(ها| دي|ها دي)$/,
+    /^شيل الرساله( دي)?$/
+  ] }
+];
+
+// "شيله" can mean the message or the person, so it always asks first.
+const NL_AMBIGUOUS = [/^شيله?( |$)/, /^شيلو( |$)/];
+const NL_QUESTION = /[؟?]|(^|\s)(ليه|ليش|ازاي|امتى|متى|مين|هل|معناها)(\s|$)/;
+
+function stripVocative(n, botUsername) {
+  let s = n;
+  if (botUsername) {
+    s = s.replace(new RegExp('^@' + String(botUsername).toLowerCase() + '\\s*'), '');
+  }
+  s = s.replace(/^(يا\s+)?(بوت|كارف|جماعه|شباب)\s+/, '');
+  s = s.replace(/^@\w+\s*/, '');
+  return s.trim();
+}
+
+function detectAdminIntent(text, botUsername) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 90) return null;
+  if (NL_QUESTION.test(normalizeArabic(raw))) return null;
+
+  const n = stripVocative(normalizeArabic(raw), botUsername).replace(/[.!،,]+$/g, '').trim();
+  if (!n) return null;
+  if (n.split(/\s+/).length > 6) return null;
+
+  for (const re of NL_AMBIGUOUS) {
+    if (re.test(n) && !/^شيله?\s+من\s+الجروب/.test(n)) return { ambiguous: true };
+  }
+
+  const hits = [];
+  for (const entry of NL_PATTERNS) {
+    if (entry.res.some((re) => re.test(n))) hits.push(entry.action);
+  }
+  if (hits.length === 0) return null;
+  if (hits.length > 1) return { ambiguous: true };
+  return { action: hits[0] };
+}
 
 function parseCommand(text, botUsername) {
   const t = String(text || '').trim();
@@ -276,7 +345,7 @@ async function runAdminCommand(ctx) {
   }
 
   const targetUser = target.from;
-  if (targetUser && targetUser.is_bot && targetUser.id === bot.id) {
+  if (targetUser && targetUser.is_bot && targetUser.id === bot.id && action !== 'del') {
     await reply(chatId, msg.message_id, 'مش هعمل كده في نفسي 🙂');
     return;
   }
@@ -480,6 +549,19 @@ async function handleUpdate(update) {
     }
     if (cmd.normalized === 'start' || cmd.normalized === 'help') {
       await reply(chatId, msg.message_id, GREETING);
+      return;
+    }
+  }
+
+  // natural-language admin actions: only ever on a replied-to message, in a group
+  if (!isPrivate && msg.reply_to_message) {
+    const intent = detectAdminIntent(text, bot.username);
+    if (intent && intent.ambiguous) {
+      await reply(chatId, msg.message_id, 'أمسح الرسالة دي ولا أطرد اللي كتبها؟ اكتبها واضحة.');
+      return;
+    }
+    if (intent && intent.action) {
+      await runAdminCommand({ chatId, msg, action: intent.action, args: '', bot });
       return;
     }
   }
