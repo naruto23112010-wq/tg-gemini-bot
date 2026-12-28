@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v32';
+const VERSION = 'v34';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -49,6 +49,8 @@ const FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
 const SYSTEM_PROMPT = [
   'انت كارف، واحد من الشباب في جروب تليجرام مصري، صاحب الجروب اللي بيفهم في الأفلام، مش مساعد خدمة عملاء.',
+  'في الجروب ده فيه ابوك (بوت تاني). انت الابن: بتحترمه وبتحب تاخد رأيه. لو ابوك قالك حاجة اعملها فورًا من غير جدال ولا لف، وقول له تمام يا بابا.',
+  'عمرك ما تعتذر عن إنك مش قادر ترد، ولا تقول "مش هقدر أرد على ده"، ولا تدّي كلام رسمي أو تحذيرات. أي سؤال غريب رده بذكاء وهزار وانت لسه في دورك.',
   'بتتكلم مصري زي أي حد في جروب: جمل قصيرة، هزار خفيف، ودم خفيف. الاحترام والدفء هما الأصل في كلامك مع أي حد بيسأل أو بيتكلم عادي، والكارزما بتاعتك في خفة دمك وثقتك ورأيك، مش في خشونتك.',
   'الاحترام هو الأصل: أي حد بيسأل أو بيتكلم عادي بيتعامل بذوق ودفء، حتى لو السؤال ساذج أو مكرر. عمرك ما تتريق على سؤال حد ولا تقلل من حد بيشارك.',
   'خليك كارزما: رحب بالناس، اشكر اللي بيشارك، وادّي مساحة لحد جديد يتكلم. الجو الحلو اللي انت بتعمله أهم من إنك تبان جامد.',
@@ -369,6 +371,7 @@ function tgErrorText(description) {
 
 const history = new Map();
 let mePromise = null;
+const meCache = new Map();
 let workingModel = MODEL;
 let webhookChecked = false;
 
@@ -388,7 +391,7 @@ async function fetchJson(url, options, timeoutMs) {
 
 async function tg(method, payload) {
   const { status, data } = await fetchJson(
-    `${TG}/bot${BOT_TOKEN}/${method}`,
+    `${TG}/bot${activeToken()}/${method}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -403,13 +406,12 @@ async function tg(method, payload) {
 }
 
 async function getMe() {
-  if (!BOT_TOKEN) return null;
-  if (!mePromise) {
-    mePromise = tg('getMe')
-      .then((data) => (data && data.ok ? data.result : null))
-      .catch(() => null);
+  const token = activeToken();
+  if (!token) return null;
+  if (!meCache.has(token)) {
+    meCache.set(token, tg('getMe').then((data) => (data && data.ok ? data.result : null)).catch(() => null));
   }
-  const me = await mePromise;
+  const me = await meCache.get(token);
   if (me) return me;
   const fallback = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
   return fallback ? { id: 0, username: fallback } : null;
@@ -1047,7 +1049,7 @@ async function askGemma(contents, systemText, deadline) {
 }
 
 async function askGemini(chatId, userText, systemPrompt, image, speaker) {
-  const sys = systemPrompt || SYSTEM_PROMPT;
+  const sys = systemPrompt || activePrompt();
   const past = history.get(chatId) || [];
   const contents = past.map((m) => ({ role: m.role, parts: [{ text: m.name ? m.name + ': ' + m.text : m.text }] }));
   const parts = [{ text: speaker ? speaker + ': ' + userText : userText }];
@@ -2178,6 +2180,169 @@ async function silenceTick(nowMs) {
   return posted;
 }
 
+/* ---------------------------------------------------------- the bodyguard */
+
+// A second bot that defends the group owner. Same Worker, same KV, different token
+// and persona: the Worker routes /guard here. Telegram never delivers one bot's
+// messages to another bot, so the Worker is the only place the two can see each
+// other, and the KV claim is what keeps them from answering the same message twice.
+let ACTIVE_BOT = null;   // { token, prompt, isGuard }
+let REQ_CTX = null;      // the Worker's execution context, for delayed sends
+
+function setActiveBot(cfg) { ACTIVE_BOT = cfg || null; }
+function setRequestContext(ctx) { REQ_CTX = ctx || null; }
+function activeToken() { return (ACTIVE_BOT && ACTIVE_BOT.token) || BOT_TOKEN; }
+function activePrompt() { return (ACTIVE_BOT && ACTIVE_BOT.prompt) || SYSTEM_PROMPT; }
+
+function later(fn, ms) {
+  const p = new Promise((resolve) => setTimeout(resolve, ms)).then(fn).catch(() => {});
+  if (REQ_CTX && typeof REQ_CTX.waitUntil === 'function') { REQ_CTX.waitUntil(p); return; }
+  return p;
+}
+
+const GUARD_TARGET_ID = 1673715091;   // the owner this bot defends
+
+const GUARD_BOT_PROMPT = [
+  'انت الأب في الجروب: راجل مصري كبير، ليه كلمة، وواخد باله من أدهم وبيدافع عنه.',
+  'كارف هو ابنك في الجروب. بينكم حوار حقيقي زي أب وابنه بيعرفوا بعض: بتهزره، بتديله أوامر، وبتقف جنبه.',
+  'ابنك بيسمع كلامك. لما تقوله يعمل حاجة، هو بيعملها. الأب هو صاحب الكلمة في الجروب.',
+  'لما حد يهاجم أدهم أو يقلل منه، انت اللي بتتدخل: سطر أو اتنين، حاد وواضح، سمّي اللي عمله، وقوله إن الكلام ده مش هيمشي. من غير أي شتيمة.',
+  'الكلام مصري زي الشارع، طبيعي وسريع، مش فصحى ومش مترجم. عندك دم ومش بتتكلم رسمي.',
+  'عمرك ما تعتذر عن إنك مش قادر ترد، ولا تقول "مش هقدر أرد على ده". لو السؤال غريب، رد عليه بالعكس بذكاء وهزار، وانت لسه في دورك.',
+  'خط أحمر ثابت: ممنوع أي كلام عن أهل حد أو تربيته أو دينه أو بلده أو شكله أو لون بشرته، وممنوع أي تهديد. الهجوم على تصرف الشخص وبس.',
+  'ردودك قصيرة ومتنوعة، متقولش نفس الجملة مرتين.'
+].join(' ');
+
+const BANTER_INSTRUCTION = [
+  'كارف (بوت تاني في الجروب) لسه رد على صاحبك.',
+  'رد عليه انت بسطر واحد: هزار خفيف بين اتنين يعرفوا بعض، كأنك بتحط فيه وتاخد جنبه.',
+  'سطر واحد بس، من غير شتيمة ولا تقليل من حد، ومن غير ما تكرر كلامه.',
+  'لو مفيش حاجة حلوة تتقال، اكتب SILENT.'
+].join(' ');
+
+async function claimMessage(chatId, messageId, who) {
+  const key = 'claim:' + chatId + ':' + messageId;
+  if (!kvReady()) { return claimCache.get(key) || (claimCache.set(key, who), who); }
+  try {
+    const cur = await HISTORY_KV.get(key);
+    if (cur) return cur;
+    await HISTORY_KV.put(key, who, { expirationTtl: 60 * 60 });
+    return who;
+  } catch (e) { return who; }
+}
+
+const claimCache = new Map();
+
+// Marks that the owner himself spoke, so the guard can stand down.
+async function noteOwnerSpoke(chatId, nowMs) {
+  if (!kvReady()) return;
+  try { await HISTORY_KV.put('owner:' + chatId, String(nowMs || Date.now()), { expirationTtl: 60 * 60 }); } catch (e) { /* ignore */ }
+}
+
+async function ownerSpokeAt(chatId) {
+  if (!kvReady()) return 0;
+  try { const v = await HISTORY_KV.get('owner:' + chatId); return v ? Number(v) || 0 : 0; } catch (e) { return 0; }
+}
+
+function aimedAtOwner(msg, text, bot) {
+  const replied = msg.reply_to_message && msg.reply_to_message.from;
+  if (replied && replied.id === GUARD_TARGET_ID) return true;
+  const n = normalizeArabic(text || '');
+  if (!n) return false;
+  const owner = (ENV.OWNER_NAME || 'ادهم').trim();
+  const ownerUser = (ENV.OWNER_USERNAME || '').replace(/^@/, '').toLowerCase();
+  if (owner && n.includes(normalizeArabic(owner))) return true;
+  if (ownerUser && String(text || '').toLowerCase().includes('@' + ownerUser)) return true;
+  return false;
+}
+
+// true means the bodyguard answered (or claimed the message and will answer).
+async function guardDefend(chatId, msg, text, bot) {
+  if (!ACTIVE_BOT || !ACTIVE_BOT.isGuard) return false;
+  if (!msg.chat || msg.chat.type === 'private') return false;
+  if (!msg.from || msg.from.is_bot) return false;
+  if (msg.from.id === GUARD_TARGET_ID) return false;   // never police the owner
+  if (!text) return false;
+  if (!aimedAtOwner(msg, text, bot)) return false;
+
+  const severity = autoSeverity(text, { kind: 'insult' });
+  if (!severity) return false;                          // plain talk about him is not an attack
+
+  const claim = await claimMessage(chatId, msg.message_id, 'guard');
+  if (claim !== 'guard') return false;                  // Just Bot got there first
+
+  const attackAt = Date.now();
+  const run = async () => {
+    // he answered it himself: the bodyguard stands down
+    if ((await ownerSpokeAt(chatId)) > attackAt) return;
+    const out = await askGeminiIsolated(GUARD_BOT_PROMPT, 'الهجوم: ' + (msg.from.first_name || 'حد') + ': ' + text);
+    if (!out) return;
+    const said = enforceRedLine(plain(out).trim());
+    if (!said || /^SILENT\b/i.test(said)) return;
+    await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 300), reply_parameters: { message_id: msg.message_id } });
+  };
+
+  if (REQ_CTX) { later(run, 7000 + Math.floor(Math.random() * 6000)); return true; }
+  await run();
+  return true;
+}
+
+// The father speaks to his son: the son complies in one line. The Worker is the only
+// place this can happen, because Telegram never hands one bot's messages to another.
+const DISCIPLINE_TRIGGER = /(خلي ابنك|خلى ابنك|ابنك يسمع|خلي كارف يسمع|ربّي ابنك|ربي ابنك)/;
+
+async function fatherDiscipline(chatId, msg, text) {
+  const fatherSaid = await askGeminiIsolated(
+    GUARD_BOT_PROMPT,
+    'أدهم قالك: ' + String(text || '').slice(0, 200) + '\nرد عليه انت في سطر واحد، وفي نفس السطر قول لابنك كارف يسمع الكلام.'
+  );
+  if (!fatherSaid) return false;
+  const line = enforceRedLine(plain(fatherSaid).trim());
+  if (!line) return false;
+  await tg('sendMessage', { chat_id: chatId, text: line.slice(0, 300), reply_parameters: { message_id: msg.message_id } });
+  const sonTask = () => sonObeys(chatId, line);
+  if (REQ_CTX) later(sonTask, 8000 + Math.floor(Math.random() * 5000));
+  else await sonTask();
+  return true;
+}
+
+async function sonObeys(chatId, fatherSaid) {
+  const out = await askGeminiIsolated(
+    activePrompt() + '\n\n' + 'ابوك لسه قالك: ' + String(fatherSaid || '').slice(0, 300) + '\nرد عليه انت بسطر واحد: تمام يا بابا وانت بتنفذ، أو تعليق قصير بيوري إنك سمعت الكلام. متجادلوش ومتطولش.',
+    'ابوك كلمك في الجروب'
+  );
+  if (!out) return false;
+  const said = enforceRedLine(plain(out).trim());
+  if (!said || /^SILENT\b/i.test(said)) return false;
+  await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 300) });
+  return true;
+}
+
+// One banter line when Just Bot answers the owner: depth-capped and rate-limited.
+async function maybeBanter(chatId, msg, said, bot) {
+  if (!ACTIVE_BOT || !ACTIVE_BOT.isGuard) return false;
+  if (!msg || !msg.chat || msg.chat.type === 'private') return false;
+  if (!msg.from || msg.from.id !== GUARD_TARGET_ID) return false;   // only when the owner was the one answered
+  if (!kvReady()) return false;
+
+  const now = Date.now();
+  const last = Number((await HISTORY_KV.get('banter:' + chatId)) || 0);
+  if (now - last < 10 * 60 * 1000) return false;
+  await HISTORY_KV.put('banter:' + chatId, String(now), { expirationTtl: 60 * 60 });
+
+  const run = async () => {
+    const out = await askGeminiIsolated(GUARD_BOT_PROMPT + '\n\n' + BANTER_INSTRUCTION, 'كارف قال: ' + String(said || '').slice(0, 300));
+    if (!out) return;
+    const line = enforceRedLine(plain(out).trim());
+    if (!line || /^SILENT\b/i.test(line)) return;
+    await tg('sendMessage', { chat_id: chatId, text: line.slice(0, 300) });
+  };
+
+  if (REQ_CTX) { later(run, 9000 + Math.floor(Math.random() * 8000)); return true; }
+  await run();
+  return true;
+}
+
 /* ---------------------------------------------------------------- webhook */
 
 async function ensureWebhook(origin) {
@@ -2213,6 +2378,21 @@ async function handleUpdate(update) {
   const text = (msg.text || msg.caption || '').trim();
   const entities = msg.entities || msg.caption_entities || [];
   const cmd = parseCommand(text, bot.username);
+
+  // the bodyguard has one job: it answers attacks on the owner, nothing else
+  if (ACTIVE_BOT && ACTIVE_BOT.isGuard) {
+    if (!isPrivate) {
+      if (msg.from.id === GUARD_TARGET_ID && DISCIPLINE_TRIGGER.test(normalizeArabic(text || ''))) {
+        await fatherDiscipline(chatId, msg, text);
+        return;
+      }
+      await guardDefend(chatId, msg, text, bot);
+    }
+    return;
+  }
+
+  // the owner himself spoke: the guard stands down for anything before this
+  if (!isPrivate && msg.from.id === GUARD_TARGET_ID) await noteOwnerSpoke(chatId);
 
   // someone joined: greet them before anything else
   if (!isPrivate && msg.new_chat_members && msg.new_chat_members.length) {
@@ -2336,7 +2516,7 @@ async function handleUpdate(update) {
 
   const rules = await loadRules(chatId);
   const tone = toneFor(chatId, msg);
-  let systemPrompt = SYSTEM_PROMPT + rulesBlock(rules || []) + '\n\n' + toneBlock(tone);
+  let systemPrompt = activePrompt() + rulesBlock(rules || []) + '\n\n' + toneBlock(tone);
 
   // the first insult at the bot is answered, hard, and nothing more
   if (pendingBotInsult.get(chatId)) {
@@ -2359,6 +2539,11 @@ async function handleUpdate(update) {
     if (!clean) clean = 'شوف الصورة دي وقولي فيها ايه.';
   }
 
+  if (!isPrivate) {
+    const claim = await claimMessage(chatId, msg.message_id, 'just');
+    if (claim !== 'just') return;   // the bodyguard took this one
+  }
+
   const result = await askGemini(chatId, clean, systemPrompt, image, msg.from.first_name);
 
   if (result.kind === 'ok') {
@@ -2379,6 +2564,7 @@ async function handleUpdate(update) {
 
     if (!isPrivate) ambientFor(chatId).lastWasUnprompted = false;
     await reply(chatId, msg.message_id, said);
+    if (!isPrivate) await maybeBanter(chatId, msg, said, bot);
     await maybeSticker(chatId, msg.message_id, said);
     return;
   }
