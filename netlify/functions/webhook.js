@@ -2281,7 +2281,14 @@ async function guardDefend(chatId, msg, text, bot) {
     if (!out) return;
     const said = enforceRedLine(plain(out).trim());
     if (!said || /^SILENT\b/i.test(said)) return;
-    await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 300), reply_parameters: { message_id: msg.message_id } });
+    let sent = await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 300), reply_parameters: { message_id: msg.message_id } });
+    // the message being replied to can be deleted by an admin in the meantime
+    if (!sent || !sent.ok) sent = await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 300) });
+    if (kvReady()) {
+      try {
+        await HISTORY_KV.put('diag:defence', JSON.stringify({ at: Date.now(), chat: chatId, ok: !!(sent && sent.ok), text: said.slice(0, 200), err: (sent && sent.description) || null }), { expirationTtl: 3600 });
+      } catch (e) { /* ignore */ }
+    }
   };
 
   if (REQ_CTX) { later(run, 7000 + Math.floor(Math.random() * 6000)); return true; }
@@ -2292,6 +2299,37 @@ async function guardDefend(chatId, msg, text, bot) {
 // The father speaks to his son: the son complies in one line. The Worker is the only
 // place this can happen, because Telegram never hands one bot's messages to another.
 const DISCIPLINE_TRIGGER = /(خلي ابنك|خلى ابنك|ابنك يسمع|خلي كارف يسمع|ربّي ابنك|ربي ابنك)/;
+
+// Someone talking to the father: its @mention, its name, or a reply to it.
+const FATHER_NAME = /(^|\s)(يا\s+)?(فحل|الفحل|فحل بوت)(\s|$)/;
+
+function addressedToFather(msg, text, bot) {
+  if (!bot) return false;
+  const mention = bot.username ? '@' + String(bot.username).toLowerCase() : null;
+  const raw = String(text || '').toLowerCase();
+  if (mention && raw.includes(mention)) return true;
+  const replied = msg.reply_to_message && msg.reply_to_message.from;
+  if (replied && (replied.id === bot.id || (mention && String(replied.username || '').toLowerCase() === String(bot.username || '').toLowerCase()))) return true;
+  const clean = normalizeArabic(text || '').replace(/[^\w\u0621-\u064A\s]/g, ' ').replace(/\s+/g, ' ');
+  return FATHER_NAME.test(' ' + clean + ' ');
+}
+
+async function fatherAnswer(chatId, msg, text, bot) {
+  const claim = await claimMessage(chatId, msg.message_id, 'father');
+  if (claim !== 'father') return false;
+  const out = await askGemini(chatId, text || 'يا فحل', GUARD_BOT_PROMPT, null, msg.from.first_name);
+  if (out.kind !== 'ok') return false;
+  const said = enforceRedLine(plain(out.text).trim());
+  if (!said) return false;
+  let sent = await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 400), reply_parameters: { message_id: msg.message_id } });
+  if (!sent || !sent.ok) sent = await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 400) });
+  if (kvReady()) {
+    try {
+      await HISTORY_KV.put('diag:father', JSON.stringify({ at: Date.now(), chat: chatId, ok: !!(sent && sent.ok), text: said.slice(0, 200), err: (sent && sent.description) || null }), { expirationTtl: 3600 });
+    } catch (e) { /* ignore */ }
+  }
+  return !!(sent && sent.ok);
+}
 
 async function fatherDiscipline(chatId, msg, text) {
   const fatherSaid = await askGeminiIsolated(
@@ -2383,12 +2421,21 @@ async function handleUpdate(update) {
 
   // the bodyguard has one job: it answers attacks on the owner, nothing else
   if (ACTIVE_BOT && ACTIVE_BOT.isGuard) {
-    if (!isPrivate) {
-      if (msg.from.id === GUARD_TARGET_ID && DISCIPLINE_TRIGGER.test(normalizeArabic(text || ''))) {
-        await fatherDiscipline(chatId, msg, text);
-        return;
+    if (isPrivate) {
+      // its own chat: say who it is, in its own voice, with its own token
+      await reply(chatId, msg.message_id, 'أهلاً يا أدهم، أنا الفحل. أنا معاك في الجروب وباخد بالي منك، وابنك كارف تحت أمري.');
+      if (kvReady()) {
+        try { await HISTORY_KV.put('diag:guard', JSON.stringify({ at: Date.now(), botId: bot && bot.id, token: activeToken().slice(0, 12) }), { expirationTtl: 3600 }); } catch (e) { /* ignore */ }
       }
-      await guardDefend(chatId, msg, text, bot);
+      return;
+    }
+    if (msg.from.id === GUARD_TARGET_ID && DISCIPLINE_TRIGGER.test(normalizeArabic(text || ''))) {
+      await fatherDiscipline(chatId, msg, text);
+      return;
+    }
+    if (await guardDefend(chatId, msg, text, bot)) return;
+    if (text && addressedToFather(msg, text, bot)) {
+      await fatherAnswer(chatId, msg, text, bot);
     }
     return;
   }
