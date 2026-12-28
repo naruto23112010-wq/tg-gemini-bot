@@ -2685,6 +2685,24 @@ const GAME_LEN_MS = 60 * 1000;
 const GAME_START = /(يلا\s+ابدأ|يلا\s+ابدا|يلا\s+نبدأ|يلا\s+نبدا|ابدأ\s+المسابقة|ابدا\s+المسابقه|ابدأ\s+المسابقه|ابدا\s+المسابقة|يلا\s+ابدأ\s+المسابقة|start\s+the\s+quiz)/;
 const GAME_POINTS = [3, 2, 1, 1, 1, 1, 1, 1, 1, 1];
 
+// Points are keyed by the Telegram user id, which never changes. The name is only a
+// label: it is read from the live member index at print time, so a rename follows the
+// person and a missing name falls back to the id instead of printing a blank.
+async function memberNameById(chatId, uid) {
+  try {
+    const raw = await HISTORY_KV.get('mem:' + chatId);
+    const list = raw ? JSON.parse(raw) : [];
+    const hit = (Array.isArray(list) ? list : []).find((u) => u && String(u.id) === String(uid));
+    if (hit && hit.name) return hit.name;
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+async function displayName(chatId, uid, stored) {
+  const live = await memberNameById(chatId, uid);
+  return live || stored || ('عضو ' + uid);
+}
+
 async function getJSON(key) {
   try { const raw = await HISTORY_KV.get(key); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
 }
@@ -2809,19 +2827,21 @@ async function gameClose(chatId) {
 
   const scores = (await getJSON(GAME_SCORE_KEY(chatId))) || {};
   const gained = [];
-  ranked.forEach((a, i) => {
+  for (let i = 0; i < ranked.length; i++) {
+    const a = ranked[i];
     const pts = GAME_POINTS[i] || 0;
-    if (!pts) return;
+    if (!pts) continue;
     const rec = scores[a.uid] || { name: a.name, n: 0 };
     rec.name = a.name;
     rec.n = (rec.n || 0) + pts;
     scores[a.uid] = rec;
-    gained.push(a.name + ' +' + pts);
-  });
-  try { await HISTORY_KV.put(GAME_SCORE_KEY(chatId), JSON.stringify(scores), { expirationTtl: 60 * 60 * 24 * 365 }); } catch (e) { /* ignore */ }
+    gained.push((await displayName(chatId, a.uid, a.name)) + ' +' + pts);
+  }
+  try { await HISTORY_KV.put(GAME_SCORE_KEY(chatId), JSON.stringify(scores)); } catch (e) { /* ignore */ }
 
   const first = ranked[0];
-  const line = 'خلصت. أسرع واحد ' + first.name + ' في ' + first.sec + ' ثانية (+' + (GAME_POINTS[0] || 0) + ').\n' + gained.join(' · ');
+  const firstName = await displayName(chatId, first.uid, first.name);
+  const line = 'خلصت. أسرع واحد ' + firstName + ' في ' + first.sec + ' ثانية (+' + (GAME_POINTS[0] || 0) + ').\n' + gained.join(' · ');
   await tg('sendMessage', { chat_id: chatId, text: line.slice(0, 900) });
   return ranked.length;
 }
@@ -2843,9 +2863,15 @@ async function saturdayTick(nowMs) {
   let posted = 0;
   for (const chatId of chats) {
     const scores = (await getJSON(GAME_SCORE_KEY(chatId))) || {};
-    const rows = Object.values(scores).filter((r) => r && r.n).sort((a, b) => b.n - a.n).slice(0, 5);
-    const text = rows.length
-      ? ('ترتيب المسابقة:\n' + rows.map((r, i) => (i + 1) + '. ' + r.name + ' - ' + r.n).join('\n') + '\n\nالفايز الأسبوع ده: ' + rows[0].name + '. الجايزة بينكم انتوا، أنا مش بوعد بحاجة.')
+    const rows = [];
+    for (const [uid, r] of Object.entries(scores)) {
+      if (!r || !r.n) continue;
+      rows.push({ uid, n: r.n, name: await displayName(chatId, uid, r.name) });
+    }
+    rows.sort((a, b) => b.n - a.n);
+    const top = rows.slice(0, 5);
+    const text = top.length
+      ? ('ترتيب المسابقة:\n' + top.map((r, i) => (i + 1) + '. ' + r.name + ' - ' + r.n).join('\n') + '\n\nالفايز الأسبوع ده: ' + top[0].name + '. الجايزة بينكم انتوا، أنا مش بوعد بحاجة.')
       : 'المسابقة الأسبوع ده محدش جاب فيه نقط. نبدأ من جديد بكرة.';
     const sent = await tgWith(sonToken(), 'sendMessage', { chat_id: chatId, text });
     if (sent && sent.ok) posted++;
@@ -2859,7 +2885,12 @@ async function saturdayTick(nowMs) {
 // The leaderboard, on demand.
 async function quizBoard(chatId, msg) {
   const scores = (await getJSON(GAME_SCORE_KEY(chatId))) || {};
-  const rows = Object.values(scores).filter((r) => r && r.n).sort((a, b) => b.n - a.n).slice(0, 5);
+  const rows = [];
+  for (const [uid, r] of Object.entries(scores)) {
+    if (!r || !r.n) continue;
+    rows.push({ uid, n: r.n, name: await displayName(chatId, uid, r.name) });
+  }
+  rows.sort((a, b) => b.n - a.n);
   if (!rows.length) {
     await reply(chatId, msg.message_id, 'لسه محدش جاب نقط. نبدأ بالمسابقة الجاية.');
     return true;
