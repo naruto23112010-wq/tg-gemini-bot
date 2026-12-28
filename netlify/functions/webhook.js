@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v27';
+const VERSION = 'v28';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1785,6 +1785,124 @@ async function ambient(chatId, msg, text, bot) {
   return true;
 }
 
+/* ------------------------------------------------- welcome and summaries */
+
+// The last fifty messages of each group, in memory. Cloudflare starts a fresh instance
+// per request, so this lives only as long as an instance stays warm; when it is thin
+// the bot says so instead of inventing a summary.
+const GROUP_LOG_MAX = 50;
+const GROUP_LOG_TTL_MS = 6 * 60 * 60 * 1000;
+const groupLog = new Map();   // chatId -> [{ name, text, ts }]
+
+function noteGroupText(chatId, msg, text) {
+  if (!text) return;
+  let arr = groupLog.get(chatId);
+  if (!arr) { arr = []; groupLog.set(chatId, arr); }
+  const now = Date.now();
+  arr.push({ name: msg.from.first_name || '', text: String(text).slice(0, 300), ts: now });
+  while (arr.length && now - arr[0].ts > GROUP_LOG_TTL_MS) arr.shift();
+  if (arr.length > GROUP_LOG_MAX) arr.splice(0, arr.length - GROUP_LOG_MAX);
+}
+
+const WELCOME_STICKER = 'CAACAgEAAxUAAWsxqUoIpiHHp857oQ5OUZQz03P8AAKlAgACRv7wRzjrsF8nFDx2PQQ';   // 👋
+const GROUP_PURPOSE = 'الجروب ده للكلام عن الأفلام والمسلسلات، ولو عايز تشوف حاجة: ' + SITE_URL;
+
+const WELCOME_LINES = [
+  'أهلاً بيك يا {name}، نورت الجروب',
+  'يا هلا يا {name}، خد مكانك عندنا',
+  '{name} وصل! أهلاً بيك يا صاحبي',
+  'نورت يا {name}، الجروب بقى أحلى',
+  'أهلاً يا {name}، اتفضل ارتاح',
+  'يا {name}، أهلاً بيك معانا، خد راحتك'
+];
+
+const welcomeLast = new Map();   // chatId -> last line index
+
+function pickWelcome(chatId) {
+  let idx = Math.floor(Math.random() * WELCOME_LINES.length);
+  if (idx === welcomeLast.get(chatId)) idx = (idx + 1) % WELCOME_LINES.length;
+  welcomeLast.set(chatId, idx);
+  return WELCOME_LINES[idx];
+}
+
+async function welcomeMembers(chatId, msg, bot) {
+  const joined = msg.new_chat_members || [];
+  if (!joined.length) return false;
+
+  const self = joined.find((m) => bot && m.id === bot.id);
+  if (self) {
+    await reply(chatId, msg.message_id, 'أهلاً بيكم، أنا كارف. اسألوني عن أي فيلم أو مسلسل، أو اكتبوا "لخصلي" عشان ألخص آخر الكلام. ' + SITE_URL);
+    return true;
+  }
+
+  const person = joined.find((m) => !m.is_bot);
+  if (!person) return false;
+  const name = person.first_name || 'يا صاحبي';
+  const line = pickWelcome(chatId).replace('{name}', name);
+
+  await reply(chatId, msg.message_id, line + '\n' + GROUP_PURPOSE);
+  try { await tg('sendSticker', { chat_id: chatId, sticker: WELCOME_STICKER }); } catch (e) { /* ignore */ }
+  return true;
+}
+
+const SUMMARY_TRIGGER = /(^|\s)(لخصلي|لخص لي|لخصلي اللي فات|لخصلي اللي فاتت|summary)(\s|$)/;
+
+// "مش عارف أشوف إيه" / "رشحلي فيلم": one or two real titles, a reason each, and the link.
+const RECO_TRIGGER = /(^|\s)(مش عارف اشوف ايه|مش عارفه اشوف ايه|مش عارف اشوف ايه؟|رشحلي فيلم|رشحلي|اقترح فيلم|ايه اشوف)(\s|$)/;
+
+const RECO_INSTRUCTION = [
+  'حد طلب منك ترشيح.',
+  'رشح فيلم أو اتنين بالكتير، بأسمائهم الحقيقية المشهورة، وسطر سبب لكل واحد بالعامية المصرية.',
+  'ممنوع تختزع فيلم أو مسلسل مش موجود وممنوع تخترع اسم. لو مش متأكد من الاسم، رشح حاجة مشهورة مضمونة.',
+  'لو مش عارف ذوقه خالص، اسأله سؤال واحد بس الأول (مصري ولا أجنبي؟ فيلم ولا مسلسل؟) واستنى ردّه، ومترشحش قبل ما يرد.',
+  'لينك الموقع لازم يبقى في الرد: ' + SITE_URL
+].join(' ');
+
+const SUMMARY_INSTRUCTION = [
+  'ده آخر كلام في جروب تليجرام.',
+  'لخصه في ٣ لخمس سطور قصيرة بالعامية المصرية: مين قال ايه، ولو فيه اتفاق أو قرار بينهم قوله، ولو فيه لينك اتشير ليه اذكره.',
+  'ممنوع تخترع أي حاجة مش في الكلام، وممنوع تزيد تفاصيل من عندك.',
+  'لو الكلام مش فيه حاجة تستاهل تتلخص، قول بصراحة إن مفيش حاجة تتلخص.'
+].join(' ');
+
+async function summariseGroup(chatId, msg) {
+  const arr = (groupLog.get(chatId) || []).filter((e) => Date.now() - e.ts < GROUP_LOG_TTL_MS);
+  if (arr.length < 8) {
+    await reply(chatId, msg.message_id, 'لسه معنديش كلام كفاية من الجروب ده ألخصه. خلوا الكلام يمشي شوية وأنا ألخص.');
+    return true;
+  }
+
+  const lines = arr.slice(-GROUP_LOG_MAX).map((e) => (e.name ? e.name + ': ' : '') + e.text).join('\n');
+  const out = await askGeminiIsolated(SUMMARY_INSTRUCTION, lines.slice(0, 4000));
+  if (!out) {
+    await reply(chatId, msg.message_id, 'مش قادر ألخص دلوقتي، جرّب تاني بعد شوية.');
+    return true;
+  }
+  const said = enforceRedLine(plain(out).trim()).slice(0, 600);
+  if (!said) {
+    await reply(chatId, msg.message_id, 'مفيش حاجة تستاهل تتلخص في الكلام اللي فات.');
+    return true;
+  }
+  await reply(chatId, msg.message_id, said);
+  return true;
+}
+
+async function recommendFilms(chatId, msg, text) {
+  const out = await askGemini(chatId, text, SYSTEM_PROMPT + '\n\n' + RECO_INSTRUCTION, null, msg.from.first_name);
+  if (out.kind !== 'ok') {
+    await reply(chatId, msg.message_id, 'مش قادر أرشح دلوقتي، جرّب تاني بعد شوية.');
+    return true;
+  }
+  let said = enforceRedLine(plain(out.text).trim());
+  if (!said) {
+    await reply(chatId, msg.message_id, 'مصري ولا أجنبي؟ فيلم ولا مسلسل؟');
+    return true;
+  }
+  if (!said.includes('justcienmajc') && said.length > 40 && !/[?؟]\s*$/.test(said)) said += ' — ' + SITE_URL;
+  await reply(chatId, msg.message_id, said.slice(0, 500));
+  return true;
+}
+
 /* ------------------------------------------------------ keyword animations */
 
 // A keyword gets an animation in the group. Telegram's message effects
@@ -2093,6 +2211,11 @@ async function handleUpdate(update) {
   const entities = msg.entities || msg.caption_entities || [];
   const cmd = parseCommand(text, bot.username);
 
+  // someone joined: greet them before anything else
+  if (!isPrivate && msg.new_chat_members && msg.new_chat_members.length) {
+    if (await welcomeMembers(chatId, msg, bot)) return;
+  }
+
   // explicit commands first, they never reach the model
   if (cmd && cmd.forMe) {
     if (RULE_ADD_CMDS.has(cmd.normalized)) {
@@ -2157,7 +2280,18 @@ async function handleUpdate(update) {
 
   if (!isPrivate) noteRecent(chatId, msg);
   if (!isPrivate) await noteGroupMessage(chatId);
+  if (!isPrivate) noteGroupText(chatId, msg, text);
   if (!isPrivate) await maybeAnimate(chatId, msg);
+
+  // "لخصلي": a summary of what the group has been saying, on demand
+  if (!isPrivate && text && SUMMARY_TRIGGER.test(normalizeArabic(text))) {
+    if (await summariseGroup(chatId, msg)) return;
+  }
+
+  // "مش عارف أشوف إيه" / "رشحلي فيلم": a recommendation, with the link
+  if (!isPrivate && text && RECO_TRIGGER.test(normalizeArabic(text))) {
+    if (await recommendFilms(chatId, msg, text)) return;
+  }
 
   const addressed = isPrivate || mentioned || repliedToBot || !!matchVocative(text) || photoQuestionReply;
 
