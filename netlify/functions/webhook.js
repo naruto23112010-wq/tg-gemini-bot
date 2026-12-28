@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v28';
+const VERSION = 'v29';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1912,7 +1912,7 @@ async function recommendFilms(chatId, msg, text) {
 // asset does nothing at all rather than sending something generic.
 //
 // Adding a keyword means adding a row here; nothing else changes.
-const ANIM_COOLDOWN_MS = 3 * 60 * 1000;   // one animation per chat per three minutes
+const ANIM_COOLDOWN_MS = 90 * 1000;   // one animation per chat per ninety seconds
 
 const ANIMATIONS = [
   {
@@ -1952,12 +1952,12 @@ const ANIMATIONS = [
   {
     id: 'marvel',
     patterns: [/(^|\s)(مارفل|marvel|iron man|ايرون مان|افينجرز|avengers)(\s|$)/],
-    stickers: ['CAACAgIAAxUAAWsxqVn3cUedsjY20eZy4cQG0N4DAAJwSQEAAWOLRgzof4z7-dSCJz0E']   // hero
+    stickers: ['CAACAgIAAxUAAWsxqv_cqgJE20XzNbeFo_WfCkcUAAIKrQACiDxASZQttT7j8F_bPQQ']   // Marvel clip, video sticker
   },
   {
     id: 'dc',
     patterns: [/(^|\s)(دي سي|dc|باتمان|batman|سوبرمان|superman)(\s|$)/],
-    stickers: ['CAACAgEAAxUAAWsxqUrYvhXPasWJrxLwJWACMdsdAAJeAgACXfIZRIZr5DXV4rO5PQQ']   // bat
+    stickers: ['CAACAgIAAxUAAWsxqwAB3J_UtfHzbKxlsWHW6UITVwACuxQAAuGO-UqNt3H1PUVvwz0E']   // Batman clip, video sticker
   },
   {
     id: 'match',
