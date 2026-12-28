@@ -1912,7 +1912,7 @@ async function recommendFilms(chatId, msg, text) {
 // asset does nothing at all rather than sending something generic.
 //
 // Adding a keyword means adding a row here; nothing else changes.
-const ANIM_COOLDOWN_MS = 5 * 1000;   // one animation per chat per ninety seconds
+const ANIM_COOLDOWN_MS = 5 * 1000;   // one animation per chat per five seconds
 
 const ANIMATIONS = [
   {
