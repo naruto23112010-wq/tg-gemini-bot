@@ -2684,27 +2684,38 @@ async function fatherSonExchange(chatId, msg) {
     try { await HISTORY_KV.put('diag:exchange', JSON.stringify(log), { expirationTtl: 3600 }); } catch (e) { /* ignore */ }
   };
 
-  const fatherSay = async (instruction) => {
-    const out = await askGeminiIsolated(GUARD_BOT_PROMPT, instruction);
-    if (!out) return null;
-    const line = enforceRedLine(plain(out).trim());
-    if (!line || /^SILENT\b/i.test(line)) return null;
+  // two tries: a slow model is the usual reason a line goes missing, and the relay
+  // must not stop halfway because one call ran past its deadline
+  const askTwice = async (prompt, instruction) => {
+    for (let i = 0; i < 2; i++) {
+      const out = await askGeminiIsolated(prompt, instruction);
+      if (out) {
+        const line = enforceRedLine(plain(out).trim());
+        if (line && !/^SILENT\b/i.test(line)) return line;
+      }
+      if (i === 0) await new Promise((r) => setTimeout(r, 1200));
+    }
+    return null;
+  };
+
+  const fatherSay = async (instruction, fallback) => {
+    const line = (await askTwice(GUARD_BOT_PROMPT, instruction)) || fallback;
+    if (!line) return null;
     const sent = await tg('sendMessage', { chat_id: chatId, text: line.slice(0, 400) });
     await record('father', line, !!(sent && sent.ok));
     return line;
   };
 
-  const sonSay = async (instruction) => {
-    const out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + SON_HOT, instruction);
-    if (!out) return null;
-    const line = enforceRedLine(plain(out).trim());
-    if (!line || /^SILENT\b/i.test(line)) return null;
+  const sonSay = async (instruction, fallback) => {
+    const line = (await askTwice(SYSTEM_PROMPT + '\n\n' + SON_HOT, instruction)) || fallback;
+    if (!line) return null;
     const sent = await tgWith(sonToken(), 'sendMessage', { chat_id: chatId, text: line.slice(0, 400) });
     await record('son', line, !!(sent && sent.ok));
     return line;
   };
 
-  const first = await fatherSay('أدهم طلب منك تعمل حاجة لابنك كارف. كلم ابنك في سطر واحد واطلب منه حاجة واضحة، بنبرة أب هادي.');
+  const first = await fatherSay('أدهم طلب منك تعمل حاجة لابنك كارف. كلم ابنك في سطر واحد واطلب منه حاجة واضحة، بنبرة أب هادي.',
+    'يا كارف، خلص اللي أدهم طلبه وبلاش تأخير، وريني همتك.');
   if (!first) return false;
 
   const step = async (fn, ms) => {
@@ -2719,7 +2730,8 @@ async function fatherSonExchange(chatId, msg) {
     const father2 = await fatherSay('ابنك رد عليك وقال: ' + son1 + '\nرد عليه انت بجملة واحدة هادية وذكية، ترد على اللي قاله بالظبط مش كلام عام.');
     if (!father2) return;
     await new Promise((r) => setTimeout(r, 9000));
-    await sonSay('ابوك قالك: ' + father2 + '\nاقفل الكلام: قول حاضر في أول الكلام وقول إنك هتعمل اللي قال عليه، سطر واحد.');
+    await sonSay('ابوك قالك: ' + father2 + '\nاقفل الكلام: قول حاضر في أول الكلام وقول إنك هتعمل اللي قال عليه، سطر واحد.',
+      'حاضر يا بابا، هعمل اللي قلت عليه.');
   }, 8000);
 
   return true;
