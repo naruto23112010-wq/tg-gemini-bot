@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v26';
+const VERSION = 'v27';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1799,38 +1799,72 @@ const ANIM_COOLDOWN_MS = 3 * 60 * 1000;   // one animation per chat per three mi
 const ANIMATIONS = [
   {
     id: 'newyear',
-    patterns: [/(^|\s)(هابي نيو يير|هابي نيوير|happy new year|new year|سنه جديده سعيده)(\s|$)/],
-    sticker: 'CAACAgEAAxUAAWsxqUqLy2HuZZK7uunirYDdJzB9AAITAgACcW0hRC6-AAHEGmIBkz0E'   // 🎆 animated
+    patterns: [/(^|\s)(هابي نيو يير|هابي نيوير|happy new year|new year|happy newyear)(\s|$)/],
+    stickers: ['CAACAgEAAxUAAWsxqUqLy2HuZZK7uunirYDdJzB9AAITAgACcW0hRC6-AAHEGmIBkz0E']   // fireworks
   },
   {
     id: 'ramadan',
     patterns: [/(^|\s)(رمضان كريم|رمضان مبارك|رمضان)(\s|$)/],
-    sticker: 'CAACAgIAAxUAAWsxqVn4vjvDMMj07xerSyPS3SWLAALA1wACeVV5SP9kfBMK1l8fPQQ'   // crescent, animated
-  },
-  {
-    id: 'christmas',
-    patterns: [/(^|\s)(كريسماس|كرسمس| merry christmas|christmas|xmas)(\s|$)/],
-    sticker: 'CAACAgEAAxUAAWsxqUoI2A1aQMb1qKOS1J_aqUWzAALOAQACQY8YRDzsSQABVS0F-D0E'   // 🎄 animated
+    stickers: [
+      'CAACAgIAAxUAAWsxqVn4vjvDMMj07xerSyPS3SWLAALA1wACeVV5SP9kfBMK1l8fPQQ',   // crescent
+      'CAACAgIAAxUAAWsxqVkB83iBltBIYcY4_Hho55Z1AAK6rAACpTV4SBaKkE8vfNG3PQQ'    // lantern
+    ]
   },
   {
     id: 'birthday',
     patterns: [/(^|\s)(عيد ميلاد|كل سنه وانت طيب|كل سنه وانتي طيبه|happy birthday|birthday)(\s|$)/],
-    sticker: 'CAACAgEAAxUAAWsxqUr6xlSuwTusqnDs267ZuZkSAALqAgACobgZRP8LQk9tWJcgPQQ'   // 🎂 animated
+    stickers: [
+      'CAACAgEAAxUAAWsxqUr6xlSuwTusqnDs267ZuZkSAALqAgACobgZRP8LQk9tWJcgPQQ',   // cake
+      'CAACAgEAAxUAAWsxqUo0a95lI6b8j_jXdbXbzaikAAL6AQACjLEgRHhzeIjneBzEPQQ'    // confetti
+    ]
   },
   {
     id: 'congrats',
-    patterns: [/(^|\s)(مبروك|الف مبروك|الف الف مبروك|congrats|congratulations)(\s|$)/],
-    sticker: 'CAACAgEAAxUAAWsxqUo0a95lI6b8j_jXdbXbzaikAAL6AQACjLEgRHhzeIjneBzEPQQ'   // 🎉 animated
+    patterns: [/(^|\s)(مبروك|الف مبروك|خطوبه|فرح|congrats|congratulations)(\s|$)/],
+    stickers: [
+      'CAACAgEAAxUAAWsxqUo0a95lI6b8j_jXdbXbzaikAAL6AQACjLEgRHhzeIjneBzEPQQ',   // confetti
+      'CAACAgEAAxUAAWsxqUrTCFsxMb2OkZbXgP2lcpZJAAJvAgAC3cchREnH5Wl87o5MPQQ'    // heart
+    ]
   },
   {
     id: 'pewpew',
     patterns: [/(^|\s)(بيو بيو|بيوو بيوو|pew pew)(\s|$)/],
-    sticker: 'CAACAgEAAxUAAWsxqUpoen2hGCYGcQEWmdpj6G3sAALSAwAC4nkgRPuU1Hl3Q6LKPQQ'   // 💥 animated
+    stickers: ['CAACAgEAAxUAAWsxqUpoen2hGCYGcQEWmdpj6G3sAALSAwAC4nkgRPuU1Hl3Q6LKPQQ']   // gunfire
   },
   {
     id: 'marvel',
     patterns: [/(^|\s)(مارفل|marvel|iron man|ايرون مان|افينجرز|avengers)(\s|$)/],
-    sticker: 'CAACAgIAAxUAAWsxqVn3cUedsjY20eZy4cQG0N4DAAJwSQEAAWOLRgzof4z7-dSCJz0E'   // Iron Man, still image
+    stickers: ['CAACAgIAAxUAAWsxqVn3cUedsjY20eZy4cQG0N4DAAJwSQEAAWOLRgzof4z7-dSCJz0E']   // hero
+  },
+  {
+    id: 'dc',
+    patterns: [/(^|\s)(دي سي|dc|باتمان|batman|سوبرمان|superman)(\s|$)/],
+    stickers: ['CAACAgEAAxUAAWsxqUrYvhXPasWJrxLwJWACMdsdAAJeAgACXfIZRIZr5DXV4rO5PQQ']   // bat
+  },
+  {
+    id: 'match',
+    patterns: [/(^|\s)(ماتش|كاس العالم|world cup|match day)(\s|$)/],
+    stickers: ['CAACAgEAAxUAAWsxqUqLht2MEVLsEwLB6J0kY0AlAAIlAgACe1vQRqjgUIHvR2vDPQQ']   // ball
+  },
+  {
+    id: 'morning',
+    patterns: [/(^|\s)(صباح الخير|صباحو|good morning)(\s|$)/],
+    stickers: ['CAACAgEAAxUAAWsxqUr5qQI3pNzz8rRujOR21EfVAAKFAgAC9OsZREAwtgjbPvBtPQQ']   // sun
+  },
+  {
+    id: 'night',
+    patterns: [/(^|\s)(تصبح علي خير|تصبحوا علي خير|تصبحون علي خير|good night)(\s|$)/],
+    stickers: ['CAACAgEAAxUAAWsxqUqiVivtNB_vya6DpPyig7zaAAIyAgAC0EIhRIH__tEKxhurPQQ']   // moon
+  },
+  {
+    id: 'tired',
+    patterns: [/(^|\s)(تعبان|تعبانه|زهقان|زهقانه|مخنوق|مخنوقه)(\s|$)/],
+    stickers: ['CAACAgEAAxUAAWsxqUqoR8bsEUpxu1-e51VMpTt4AAJEAgACasApR_wtYzvsVnG8PQQ']   // sympathetic
+  },
+  {
+    id: 'eidiya',
+    patterns: [/(^|\s)(عيديه|العيديه|eidiya)(\s|$)/],
+    stickers: ['CAACAgEAAxUAAWsxqUpZXYp2BqjeFIzLT_7G7px9AAJ9AgAC3xnYRkWrScNxc61zPQQ']   // money
   }
 ];
 
@@ -1843,8 +1877,12 @@ function animationFor(text) {
     .trim();
   if (!n) return null;
   const padded = ' ' + n + ' ';
+  // "الماتش" and "والماتش" are the same keyword as "ماتش", so the definite article and
+  // its usual prefixes are stripped for a second pass; the first pass keeps phrases
+  // that legitimately start with those letters ("الف مبروك").
+  const loose = ' ' + n.split(' ').map((w) => w.replace(/^(وال|بال|كال|فال|لل|ال)/, '')).join(' ') + ' ';
   for (const a of ANIMATIONS) {
-    if (a.patterns.some((re) => re.test(padded))) return a;
+    if (a.patterns.some((re) => re.test(padded) || re.test(loose))) return a;
   }
   return null;
 }
@@ -1883,9 +1921,14 @@ async function maybeAnimate(chatId, msg) {
   if (st && st.messageId === msg.message_id) return false;      // never twice for one message
   if (st && now - (st.at || 0) < ANIM_COOLDOWN_MS) return false; // and never a second one too soon
 
-  let res = null;
-  try { res = await tg('sendSticker', { chat_id: chatId, sticker: hit.sticker }); } catch (e) { res = null; }
-  if (!res || !res.ok) return false;
+  let sent = 0;
+  for (const sticker of hit.stickers) {
+    let res = null;
+    try { res = await tg('sendSticker', { chat_id: chatId, sticker }); } catch (e) { res = null; }
+    if (!res || !res.ok) break;
+    sent++;
+  }
+  if (!sent) return false;
 
   await noteAnimation(chatId, msg.message_id, now);
   return true;
