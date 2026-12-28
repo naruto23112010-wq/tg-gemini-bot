@@ -2550,13 +2550,18 @@ async function weeklyFilmTick(nowMs) {
 /* ------------------------------------------------------------ daily quiz */
 // One question a day about films, one cron, one KV key per day. The answer check is
 // deliberately generous: a wrong "غلط" on a right answer is the failure that matters.
-const QUIZ_HOURS = [1, 9, 13, 17, 21];   // every four hours through the waking day
+const QUIZ_POST_HOUR = 20;              // the question goes out at eight in the evening
 const QUIZ_QUIET_FROM = 2;              // nothing between 2am and 9am Cairo
 const QUIZ_QUIET_TO = 9;
-const QUIZ_DAY_KEY = 'quiz:bucket';     // the Cairo date plus the four-hour window
+const QUIZ_DAY_KEY = 'quiz:day';        // the Cairo date the question went out
 const QUIZ_HIST_KEY = 'quiz:hist';      // the last questions, so nothing repeats
-const QUIZ_OPEN_KEY = (chatId) => 'quiz:open:' + chatId;
-const QUIZ_SCORE_KEY = (chatId) => 'quiz:score:' + chatId;
+const GAME_Q_KEY = (chatId) => 'game:q:' + chatId;
+const GAME_OPEN_KEY = (chatId) => 'game:open:' + chatId;
+const GAME_DAY_KEY = (chatId) => 'game:day:' + chatId;
+const GAME_SCORE_KEY = (chatId) => 'game:scores:' + chatId;
+const GAME_WEEK_KEY = 'game:week';
+const WORKER_SELF = 'https://karf-bot.karf-bot-zlbds.workers.dev';
+const QUIZ_BOARD = /(النتايج|النتائج|المتصدرين|المتصدر|الاسكور|سكور|score|مين الاول|مين الأول|ترتيب المسابقة)/;
 
 const QUIZ_CATEGORIES = [
   'فيلم مصري كلاسيكي',
@@ -2623,10 +2628,9 @@ async function quizTick(nowMs) {
   const now = nowMs || Date.now();
   const p = cairoParts(now);
   if (p.hour >= QUIZ_QUIET_FROM && p.hour < QUIZ_QUIET_TO) return 0;
-  if (!QUIZ_HOURS.includes(p.hour)) return 0;
-  const bucket = p.date + '-' + Math.floor(p.hour / 4);
+  if (p.hour !== QUIZ_POST_HOUR) return 0;
   const done = await HISTORY_KV.get(QUIZ_DAY_KEY);
-  if (done === bucket) return 0;
+  if (done === p.date) return 0;
   const chats = await filmChats();
   if (!chats.length) return 0;
 
@@ -2639,32 +2643,33 @@ async function quizTick(nowMs) {
   let out = null;
   try { out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + prompt, 'هات سؤال جديد'); } catch (e) { out = null; }
   if (!out || /^SILENT\b/i.test(String(out).trim())) return 0;
+
   const qLine = (String(out).match(/سؤال\s*[:：]\s*(.+)/) || [])[1] || '';
   const aLine = (String(out).match(/جواب\s*[:：]\s*(.+)/) || [])[1] || '';
   const altLine = (String(out).match(/بدائل\s*[:：]\s*(.+)/) || [])[1] || '';
   if (!qLine || !aLine) return 0;
 
   const quiz = {
-    date: bucket,
+    date: p.date,
     question: qLine.trim().slice(0, 300),
     answer: aLine.trim().slice(0, 80),
     aliases: altLine.split('|').map((x) => x.trim()).filter(Boolean).slice(0, 8),
     at: now
   };
-  const text = ('سؤال النهاردة: ' + quiz.question + '\n\nاللي يعرف يكتب الجواب هنا.').slice(0, 500);
+  const text = ('سؤال مسابقة النهاردة:\n' + quiz.question + '\n\nلما تكونوا جاهزين اكتبوا: يلا ابدأ المسابقة').slice(0, 500);
 
   let posted = 0;
   for (const chatId of chats) {
     const sent = await tgWith(sonToken(), 'sendMessage', { chat_id: chatId, text });
     if (sent && sent.ok) {
       posted++;
-      try { await HISTORY_KV.put(QUIZ_OPEN_KEY(chatId), JSON.stringify(quiz), { expirationTtl: 60 * 60 * 36 }); } catch (e) { /* ignore */ }
+      try { await HISTORY_KV.put(GAME_Q_KEY(chatId), JSON.stringify(quiz), { expirationTtl: 60 * 60 * 36 }); } catch (e) { /* ignore */ }
       await appendTalk(chatId, { n: 'كارف', t: text, r: 'bot' });
     }
   }
   if (!posted) return 0;
   try {
-    await HISTORY_KV.put(QUIZ_DAY_KEY, bucket, { expirationTtl: 60 * 60 * 24 * 40 });
+    await HISTORY_KV.put(QUIZ_DAY_KEY, p.date, { expirationTtl: 60 * 60 * 24 * 40 });
     hist.push(quiz.question.slice(0, 160));
     while (hist.length > 60) hist.shift();
     await HISTORY_KV.put(QUIZ_HIST_KEY, JSON.stringify(hist), { expirationTtl: 60 * 60 * 24 * 400 });
@@ -2673,43 +2678,195 @@ async function quizTick(nowMs) {
   return posted;
 }
 
-// The leaderboard, on demand.
-const QUIZ_BOARD = /(النتايج|النتائج|المتصدرين|المتصدر|الاسكور|سكور|score|مين الاول|مين الأول|ترتيب المسابقة)/;
+/* ------------------------------------------------------- the live round */
+// The question goes out at eight; the round starts only when a human says so, runs
+// sixty seconds, and the countdown is one message edited each second, never ten posts.
+const GAME_LEN_MS = 60 * 1000;
+const GAME_START = /(يلا\s+ابدأ|يلا\s+ابدا|يلا\s+نبدأ|يلا\s+نبدا|ابدأ\s+المسابقة|ابدا\s+المسابقه|ابدأ\s+المسابقه|ابدا\s+المسابقة|يلا\s+ابدأ\s+المسابقة|start\s+the\s+quiz)/;
+const GAME_POINTS = [3, 2, 1, 1, 1, 1, 1, 1, 1, 1];
 
-async function quizBoard(chatId, msg) {
-  let board = {};
-  try { board = JSON.parse(await HISTORY_KV.get(QUIZ_SCORE_KEY(chatId)) || '{}') || {}; } catch (e) { board = {}; }
-  const rows = Object.values(board).filter((r) => r && r.n).sort((a, b) => b.n - a.n).slice(0, 5);
-  if (!rows.length) {
-    await reply(chatId, msg.message_id, 'لسه محدش جاب حاجة صح. نبدأ بالنهاردة.');
+async function getJSON(key) {
+  try { const raw = await HISTORY_KV.get(key); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+}
+
+async function gameStart(chatId, msg) {
+  if (!kvReady()) return false;
+  const q = await getJSON(GAME_Q_KEY(chatId));
+  if (!q) {
+    await reply(chatId, msg.message_id, 'مفيش سؤال النهاردة لسه، السؤال بينزل ٨ بالليل.');
     return true;
   }
-  const lines = rows.map((r, i) => (i + 1) + '. ' + r.name + ' - ' + r.n).join('\n');
-  await reply(chatId, msg.message_id, 'الترتيب:\n' + lines);
+  const played = await HISTORY_KV.get(GAME_DAY_KEY(chatId));
+  if (played === q.date) {
+    await reply(chatId, msg.message_id, 'المسابقة خلصت النهاردة، نكمل بكرة ٨ بالليل.');
+    return true;
+  }
+  const open = await getJSON(GAME_OPEN_KEY(chatId));
+  if (open && !open.closed) {
+    await reply(chatId, msg.message_id, 'المسابقة شغالة خلاص، ركز في السؤال.');
+    return true;
+  }
+
+  const tok = Math.random().toString(36).slice(2, 10);
+  const startedAt = Date.now();
+  const sent = await tg('sendMessage', { chat_id: chatId, text: 'يلا، قدامكم دقيقة. اكتبوا الجواب هنا.' });
+  const state = {
+    date: q.date,
+    startedAt,
+    endsAt: startedAt + GAME_LEN_MS,
+    msgId: (sent && sent.result && sent.result.message_id) || null,
+    tok,
+    answers: [],
+    closed: false
+  };
+  try {
+    await HISTORY_KV.put(GAME_OPEN_KEY(chatId), JSON.stringify(state), { expirationTtl: 60 * 60 * 3 });
+    await HISTORY_KV.put(GAME_DAY_KEY(chatId), q.date, { expirationTtl: 60 * 60 * 24 * 40 });
+  } catch (e) { /* ignore */ }
+  scheduleCountdown(chatId, tok, 1);
   return true;
 }
 
-// An answer in the group. Only a confident match speaks; anything else is ignored.
-async function quizAnswer(chatId, msg, text) {
+// Each hop lives a few seconds, well inside a request's life, and schedules the next.
+function scheduleCountdown(chatId, tok, step) {
+  const run = (async () => {
+    try {
+      await fetch(WORKER_SELF + '/tick', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ chat: chatId, tok, step })
+      });
+    } catch (e) { /* the next hop will pick it up from KV if it lands */ }
+  })();
+  if (REQ_CTX && typeof REQ_CTX.waitUntil === 'function') REQ_CTX.waitUntil(run);
+}
+
+const fastTicks = () => (typeof process !== 'undefined' && process.env && process.env.FAST_TICKS === '1');
+const tickSleep = (ms) => (fastTicks() ? Promise.resolve() : new Promise((r) => setTimeout(r, ms)));
+
+async function editCountdown(chatId, msgId, text) {
+  if (!msgId) return false;
+  const r = await tg('editMessageText', { chat_id: chatId, message_id: msgId, text });
+  return !!(r && r.ok);
+}
+
+// Ten separate messages, one a second, 10 down to 1, then the result. He wants the
+// numbers on their own: that run of ten is the tension of the round.
+async function countdownTick(chatId, tok, step) {
+  if (!kvReady()) return 0;
+  const open = await getJSON(GAME_OPEN_KEY(chatId));
+  if (!open || open.closed || open.tok !== tok) return 0;
+
+  const n = Number(step) || 1;
+  if (n === 1) { await tickSleep(25000); }
+  else if (n === 2) { await tickSleep(25000); }
+  else if (n >= 3 && n <= 12) {
+    await tickSleep(1000);
+    await tg('sendMessage', { chat_id: chatId, text: String(10 - (n - 3)) });
+  } else { await gameClose(chatId); return 1; }
+
+  scheduleCountdown(chatId, tok, n + 1);
+  return 1;
+}
+
+// A right answer inside the window, ordered by the time the message was sent.
+async function gameAnswer(chatId, msg, text) {
   if (!kvReady() || !text) return false;
-  let quiz = null;
-  try { quiz = JSON.parse(await HISTORY_KV.get(QUIZ_OPEN_KEY(chatId)) || 'null'); } catch (e) { quiz = null; }
-  if (!quiz || !quiz.answer) return false;
-  if (normalizeArabic(text).length > 80) return false;
-  if (!quizMatches(text, quiz)) return false;
+  const open = await getJSON(GAME_OPEN_KEY(chatId));
+  if (!open || open.closed) return false;
+  const q = await getJSON(GAME_Q_KEY(chatId));
+  if (!q || !q.answer) return false;
 
-  const who2 = msg.from.first_name || 'حد';
-  let board = {};
-  try { board = JSON.parse(await HISTORY_KV.get(QUIZ_SCORE_KEY(chatId)) || '{}') || {}; } catch (e) { board = {}; }
-  const rec = board[msg.from.id] || { name: who2, n: 0 };
-  rec.name = who2;
-  rec.n = (rec.n || 0) + 1;
-  board[msg.from.id] = rec;
-  try { await HISTORY_KV.put(QUIZ_SCORE_KEY(chatId), JSON.stringify(board), { expirationTtl: 60 * 60 * 24 * 365 }); } catch (e) { /* ignore */ }
-  await reply(chatId, msg.message_id, 'صح يا ' + who2 + '، الجواب ' + quiz.answer + '. ده رقم ' + rec.n + ' ليك.');
+  const sentAt = (msg.date ? msg.date * 1000 : Date.now());
+  if (sentAt < open.startedAt - 2000 || sentAt > open.endsAt + 3000) return false;
+  if (normalizeArabic(text).length > 80) return false;
+  if (!quizMatches(text, q)) return false;
+  if ((open.answers || []).some((a) => a.uid === msg.from.id)) return true;   // first answer only
+
+  open.answers = (open.answers || []).concat([{
+    uid: msg.from.id,
+    name: msg.from.first_name || 'حد',
+    sec: Math.max(0, Math.round((sentAt - open.startedAt) / 1000)),
+    ts: sentAt
+  }]);
+  try { await HISTORY_KV.put(GAME_OPEN_KEY(chatId), JSON.stringify(open), { expirationTtl: 60 * 60 * 3 }); } catch (e) { /* ignore */ }
   return true;
 }
 
+async function gameClose(chatId) {
+  const open = await getJSON(GAME_OPEN_KEY(chatId));
+  if (!open || open.closed) return 0;
+  open.closed = true;
+  try { await HISTORY_KV.put(GAME_OPEN_KEY(chatId), JSON.stringify(open), { expirationTtl: 60 * 60 * 3 }); } catch (e) { /* ignore */ }
+  const q = await getJSON(GAME_Q_KEY(chatId));
+
+  const ranked = (open.answers || []).slice().sort((a, b) => (a.sec - b.sec) || (a.ts - b.ts));
+  if (!ranked.length) {
+    const line = 'محدش جاوب في الوقت. الجواب كان: ' + ((q && q.answer) || '—');
+    await tg('sendMessage', { chat_id: chatId, text: line });
+    return 0;
+  }
+
+  const scores = (await getJSON(GAME_SCORE_KEY(chatId))) || {};
+  const gained = [];
+  ranked.forEach((a, i) => {
+    const pts = GAME_POINTS[i] || 0;
+    if (!pts) return;
+    const rec = scores[a.uid] || { name: a.name, n: 0 };
+    rec.name = a.name;
+    rec.n = (rec.n || 0) + pts;
+    scores[a.uid] = rec;
+    gained.push(a.name + ' +' + pts);
+  });
+  try { await HISTORY_KV.put(GAME_SCORE_KEY(chatId), JSON.stringify(scores), { expirationTtl: 60 * 60 * 24 * 365 }); } catch (e) { /* ignore */ }
+
+  const first = ranked[0];
+  const line = 'خلصت. أسرع واحد ' + first.name + ' في ' + first.sec + ' ثانية (+' + (GAME_POINTS[0] || 0) + ').\n' + gained.join(' · ');
+  await tg('sendMessage', { chat_id: chatId, text: line.slice(0, 900) });
+  return ranked.length;
+}
+
+// Saturday: the week's standings and the winner. No prize is promised.
+async function saturdayTick(nowMs) {
+  if (!kvReady() || !BOT_TOKEN) return 0;
+  if (ACTIVE_BOT && ACTIVE_BOT.isGuard) return 0;
+  const now = nowMs || Date.now();
+  const p = cairoParts(now);
+  if (p.weekday !== 6) return 0;                     // Saturday
+  if (p.hour >= QUIZ_QUIET_FROM && p.hour < QUIZ_QUIET_TO) return 0;
+  if (p.hour !== QUIZ_POST_HOUR + 1) return 0;       // 21:00, after the day's round
+  const done = await HISTORY_KV.get(GAME_WEEK_KEY);
+  if (done === p.date) return 0;
+  const chats = await filmChats();
+  if (!chats.length) return 0;
+
+  let posted = 0;
+  for (const chatId of chats) {
+    const scores = (await getJSON(GAME_SCORE_KEY(chatId))) || {};
+    const rows = Object.values(scores).filter((r) => r && r.n).sort((a, b) => b.n - a.n).slice(0, 5);
+    const text = rows.length
+      ? ('ترتيب المسابقة:\n' + rows.map((r, i) => (i + 1) + '. ' + r.name + ' - ' + r.n).join('\n') + '\n\nالفايز الأسبوع ده: ' + rows[0].name + '. الجايزة بينكم انتوا، أنا مش بوعد بحاجة.')
+      : 'المسابقة الأسبوع ده محدش جاب فيه نقط. نبدأ من جديد بكرة.';
+    const sent = await tgWith(sonToken(), 'sendMessage', { chat_id: chatId, text });
+    if (sent && sent.ok) posted++;
+  }
+  if (posted) {
+    try { await HISTORY_KV.put(GAME_WEEK_KEY, p.date, { expirationTtl: 60 * 60 * 24 * 40 }); } catch (e) { /* ignore */ }
+  }
+  return posted;
+}
+
+// The leaderboard, on demand.
+async function quizBoard(chatId, msg) {
+  const scores = (await getJSON(GAME_SCORE_KEY(chatId))) || {};
+  const rows = Object.values(scores).filter((r) => r && r.n).sort((a, b) => b.n - a.n).slice(0, 5);
+  if (!rows.length) {
+    await reply(chatId, msg.message_id, 'لسه محدش جاب نقط. نبدأ بالمسابقة الجاية.');
+    return true;
+  }
+  await reply(chatId, msg.message_id, 'الترتيب:\n' + rows.map((r, i) => (i + 1) + '. ' + r.name + ' - ' + r.n).join('\n'));
+  return true;
+}
 
 /* -------------------------------------------------------- spam links */
 // Conservative on purpose: a normal YouTube, TikTok, Telegram or site link is never
@@ -3262,7 +3419,8 @@ async function handleUpdate(update) {
   if (!isPrivate && text && !cmd) {
     const nQ = normalizeArabic(text);
     if (QUIZ_BOARD.test(nQ)) { if (await quizBoard(chatId, msg)) return; }
-    if (await quizAnswer(chatId, msg, text)) return;
+    if (GAME_START.test(nQ)) { if (await gameStart(chatId, msg)) return; }
+    if (await gameAnswer(chatId, msg, text)) return;
   }
 
   const family = FAMILY_TERMS.test(paddedNorm(text || ''));
