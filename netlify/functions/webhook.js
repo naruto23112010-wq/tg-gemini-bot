@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v25';
+const VERSION = 'v26';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1785,6 +1785,112 @@ async function ambient(chatId, msg, text, bot) {
   return true;
 }
 
+/* ------------------------------------------------------ keyword animations */
+
+// A keyword gets an animation in the group. Telegram's message effects
+// (message_effect_id) are restricted by the Bot API to private chats, and this only
+// runs in groups, so the animation is a sticker instead: Telegram's own animated
+// emoji pack for the general ones, plus two public themed packs. A keyword with no
+// asset does nothing at all rather than sending something generic.
+//
+// Adding a keyword means adding a row here; nothing else changes.
+const ANIM_COOLDOWN_MS = 3 * 60 * 1000;   // one animation per chat per three minutes
+
+const ANIMATIONS = [
+  {
+    id: 'newyear',
+    patterns: [/(^|\s)(هابي نيو يير|هابي نيوير|happy new year|new year|سنه جديده سعيده)(\s|$)/],
+    sticker: 'CAACAgEAAxUAAWsxqUqLy2HuZZK7uunirYDdJzB9AAITAgACcW0hRC6-AAHEGmIBkz0E'   // 🎆 animated
+  },
+  {
+    id: 'ramadan',
+    patterns: [/(^|\s)(رمضان كريم|رمضان مبارك|رمضان)(\s|$)/],
+    sticker: 'CAACAgIAAxUAAWsxqVn4vjvDMMj07xerSyPS3SWLAALA1wACeVV5SP9kfBMK1l8fPQQ'   // crescent, animated
+  },
+  {
+    id: 'christmas',
+    patterns: [/(^|\s)(كريسماس|كرسمس| merry christmas|christmas|xmas)(\s|$)/],
+    sticker: 'CAACAgEAAxUAAWsxqUoI2A1aQMb1qKOS1J_aqUWzAALOAQACQY8YRDzsSQABVS0F-D0E'   // 🎄 animated
+  },
+  {
+    id: 'birthday',
+    patterns: [/(^|\s)(عيد ميلاد|كل سنه وانت طيب|كل سنه وانتي طيبه|happy birthday|birthday)(\s|$)/],
+    sticker: 'CAACAgEAAxUAAWsxqUr6xlSuwTusqnDs267ZuZkSAALqAgACobgZRP8LQk9tWJcgPQQ'   // 🎂 animated
+  },
+  {
+    id: 'congrats',
+    patterns: [/(^|\s)(مبروك|الف مبروك|الف الف مبروك|congrats|congratulations)(\s|$)/],
+    sticker: 'CAACAgEAAxUAAWsxqUo0a95lI6b8j_jXdbXbzaikAAL6AQACjLEgRHhzeIjneBzEPQQ'   // 🎉 animated
+  },
+  {
+    id: 'pewpew',
+    patterns: [/(^|\s)(بيو بيو|بيوو بيوو|pew pew)(\s|$)/],
+    sticker: 'CAACAgEAAxUAAWsxqUpoen2hGCYGcQEWmdpj6G3sAALSAwAC4nkgRPuU1Hl3Q6LKPQQ'   // 💥 animated
+  },
+  {
+    id: 'marvel',
+    patterns: [/(^|\s)(مارفل|marvel|iron man|ايرون مان|افينجرز|avengers)(\s|$)/],
+    sticker: 'CAACAgIAAxUAAWsxqVn3cUedsjY20eZy4cQG0N4DAAJwSQEAAWOLRgzof4z7-dSCJz0E'   // Iron Man, still image
+  }
+];
+
+// Word matching only: the keyword has to stand on its own, not sit inside a longer
+// word, so "مبروك" hits but a name that happens to contain the letters does not.
+function animationFor(text) {
+  const n = normalizeArabic(String(text || '').slice(0, 300))
+    .replace(/[^\w\u0621-\u064A\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!n) return null;
+  const padded = ' ' + n + ' ';
+  for (const a of ANIMATIONS) {
+    if (a.patterns.some((re) => re.test(padded))) return a;
+  }
+  return null;
+}
+
+const animState = new Map();   // chatId -> { at, messageId }
+
+async function animStateFor(chatId) {
+  if (animState.has(chatId)) return animState.get(chatId);
+  if (!kvReady()) return null;
+  try {
+    const st = await HISTORY_KV.get('anim:' + chatId, 'json');
+    if (st && typeof st === 'object') { animState.set(chatId, st); return st; }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+async function noteAnimation(chatId, messageId, now) {
+  const st = { at: now, messageId };
+  animState.set(chatId, st);
+  if (!kvReady()) return;
+  try { await HISTORY_KV.put('anim:' + chatId, JSON.stringify(st), { expirationTtl: 60 * 60 * 24 }); } catch (e) { /* ignore */ }
+}
+
+// true means a sticker went out.
+async function maybeAnimate(chatId, msg) {
+  if (!msg || !msg.chat || msg.chat.type === 'private') return false;
+  if (!msg.from || msg.from.is_bot) return false;
+  const text = msg.text || msg.caption || '';
+  if (!text) return false;
+
+  const hit = animationFor(text);
+  if (!hit) return false;
+
+  const now = Date.now();
+  const st = await animStateFor(chatId);
+  if (st && st.messageId === msg.message_id) return false;      // never twice for one message
+  if (st && now - (st.at || 0) < ANIM_COOLDOWN_MS) return false; // and never a second one too soon
+
+  let res = null;
+  try { res = await tg('sendSticker', { chat_id: chatId, sticker: hit.sticker }); } catch (e) { res = null; }
+  if (!res || !res.ok) return false;
+
+  await noteAnimation(chatId, msg.message_id, now);
+  return true;
+}
+
 /* --------------------------------------------------------- silence breaker */
 
 // A quiet group gets a light line now and then, the way a friend would. There is no
@@ -2008,6 +2114,7 @@ async function handleUpdate(update) {
 
   if (!isPrivate) noteRecent(chatId, msg);
   if (!isPrivate) await noteGroupMessage(chatId);
+  if (!isPrivate) await maybeAnimate(chatId, msg);
 
   const addressed = isPrivate || mentioned || repliedToBot || !!matchVocative(text) || photoQuestionReply;
 
