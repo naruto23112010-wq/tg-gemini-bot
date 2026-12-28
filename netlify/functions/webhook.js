@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v30';
+const VERSION = 'v31';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1912,7 +1912,7 @@ async function recommendFilms(chatId, msg, text) {
 // asset does nothing at all rather than sending something generic.
 //
 // Adding a keyword means adding a row here; nothing else changes.
-const ANIM_COOLDOWN_MS = 90 * 1000;   // one animation per chat per ninety seconds
+const ANIM_COOLDOWN_MS = 5 * 1000;   // one animation per chat per ninety seconds
 
 const ANIMATIONS = [
   {
