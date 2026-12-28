@@ -2550,14 +2550,29 @@ async function weeklyFilmTick(nowMs) {
 /* ------------------------------------------------------------ daily quiz */
 // One question a day about films, one cron, one KV key per day. The answer check is
 // deliberately generous: a wrong "غلط" on a right answer is the failure that matters.
-const QUIZ_HOUR = 20;                 // Cairo
-const QUIZ_DAY_KEY = 'quiz:day';
+const QUIZ_HOURS = [1, 9, 13, 17, 21];   // every four hours through the waking day
+const QUIZ_QUIET_FROM = 2;              // nothing between 2am and 9am Cairo
+const QUIZ_QUIET_TO = 9;
+const QUIZ_DAY_KEY = 'quiz:bucket';     // the Cairo date plus the four-hour window
+const QUIZ_HIST_KEY = 'quiz:hist';      // the last questions, so nothing repeats
 const QUIZ_OPEN_KEY = (chatId) => 'quiz:open:' + chatId;
 const QUIZ_SCORE_KEY = (chatId) => 'quiz:score:' + chatId;
 
+const QUIZ_CATEGORIES = [
+  'فيلم مصري كلاسيكي',
+  'فيلم أجنبي مشهور',
+  'ممثل أو ممثلة',
+  'مخرج',
+  'سؤال سهل جدًا يقدر أي حد يجيبه',
+  'فيلم أو مسلسل حديث'
+];
+
 const QUIZ_INSTRUCTION = [
-  'سؤال يومي عن السينما لمجموعة بتحب الأفلام. سؤال واحد واضح، إجابته كلمة أو اسم.',
+  'سؤال سينما لمجموعة بتحب الأفلام. سؤال واحد واضح، إجابته كلمة أو اسم.',
+  'النوع المطلوب المرة دي: {cat}.',
   'اختار حاجة مشهورة يعرفها الناس العادية، ومتسألش عن تفاصيل صغيرة ولا تواريخ.',
+  'لو عندك أسئلة استخدمتها قبل كده في القايمة اللي تحت، متستخدمهاش تاني، هات سؤال جديد خالص.',
+  'لو مش لاقي سؤال جديد يستاهل، اكتب SILENT وبس.',
   'الصيغة بالحرف، تلات سطور وبس:',
   'سؤال: <السؤال>',
   'جواب: <الجواب الصح>',
@@ -2607,22 +2622,30 @@ async function quizTick(nowMs) {
   if (ACTIVE_BOT && ACTIVE_BOT.isGuard) return 0;
   const now = nowMs || Date.now();
   const p = cairoParts(now);
-  if (p.hour < QUIZ_HOUR) return 0;
+  if (p.hour >= QUIZ_QUIET_FROM && p.hour < QUIZ_QUIET_TO) return 0;
+  if (!QUIZ_HOURS.includes(p.hour)) return 0;
+  const bucket = p.date + '-' + Math.floor(p.hour / 4);
   const done = await HISTORY_KV.get(QUIZ_DAY_KEY);
-  if (done === p.date) return 0;
+  if (done === bucket) return 0;
   const chats = await filmChats();
   if (!chats.length) return 0;
 
+  let hist = [];
+  try { const raw = await HISTORY_KV.get(QUIZ_HIST_KEY); const j = raw ? JSON.parse(raw) : []; if (Array.isArray(j)) hist = j; } catch (e) { hist = []; }
+  const cat = QUIZ_CATEGORIES[hist.length % QUIZ_CATEGORIES.length];
+  const avoid = hist.slice(-30).map((q) => '- ' + q).join('\n');
+  const prompt = QUIZ_INSTRUCTION.replace('{cat}', cat) + (avoid ? '\n\nأسئلة اتسألت قبل كده، متعيدهاش:\n' + avoid : '');
+
   let out = null;
-  try { out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + QUIZ_INSTRUCTION, 'هات سؤال النهاردة'); } catch (e) { out = null; }
-  if (!out) return 0;
+  try { out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + prompt, 'هات سؤال جديد'); } catch (e) { out = null; }
+  if (!out || /^SILENT\b/i.test(String(out).trim())) return 0;
   const qLine = (String(out).match(/سؤال\s*[:：]\s*(.+)/) || [])[1] || '';
   const aLine = (String(out).match(/جواب\s*[:：]\s*(.+)/) || [])[1] || '';
   const altLine = (String(out).match(/بدائل\s*[:：]\s*(.+)/) || [])[1] || '';
   if (!qLine || !aLine) return 0;
 
   const quiz = {
-    date: p.date,
+    date: bucket,
     question: qLine.trim().slice(0, 300),
     answer: aLine.trim().slice(0, 80),
     aliases: altLine.split('|').map((x) => x.trim()).filter(Boolean).slice(0, 8),
@@ -2641,7 +2664,10 @@ async function quizTick(nowMs) {
   }
   if (!posted) return 0;
   try {
-    await HISTORY_KV.put(QUIZ_DAY_KEY, p.date, { expirationTtl: 60 * 60 * 24 * 40 });
+    await HISTORY_KV.put(QUIZ_DAY_KEY, bucket, { expirationTtl: 60 * 60 * 24 * 40 });
+    hist.push(quiz.question.slice(0, 160));
+    while (hist.length > 60) hist.shift();
+    await HISTORY_KV.put(QUIZ_HIST_KEY, JSON.stringify(hist), { expirationTtl: 60 * 60 * 24 * 400 });
     await HISTORY_KV.put('diag:quiz', JSON.stringify(Object.assign({ ok: true }, quiz)), { expirationTtl: 60 * 60 * 24 * 8 });
   } catch (e) { /* ignore */ }
   return posted;
