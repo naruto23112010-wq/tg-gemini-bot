@@ -2684,6 +2684,63 @@ async function quizAnswer(chatId, msg, text) {
   return true;
 }
 
+
+/* -------------------------------------------------------- spam links */
+// Conservative on purpose: a normal YouTube, TikTok, Telegram or site link is never
+// touched, and when it is not sure it does nothing. Only the obvious scam shapes go.
+const SPAM_SAFE = /(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|twitter\.com|x\.com|facebook\.com|fb\.watch|wikipedia\.org|imdb\.com|justcienmajc\.vercel\.app|telegram\.org|whatsapp\.com|google\.com|github\.com)/i;
+const SPAM_SHORTENER = /(bit\.ly|tinyurl\.com|cutt\.ly|rb\.gy|is\.gd|shorturl\.at|rebrand\.ly|bit\.do|ow\.ly|buff\.ly|tiny\.cc|adf\.ly|shrtco\.de|cutt\.us|t\.ly|goo\.gl\/|shorturl)/i;
+const SPAM_WORDS = /(اربح|ربح مضمون|استثمار مضمون|دخل اضافي|دخل إضافي|عملات رقميه|عملات رقمية|كريبتو|بيتكوين|فوركس|توصيات|ايردروب|ايدروب|هديه مجانيه|هدية مجانية|كازينو|مراهنات|رهان|1xbet|بت365|اباحي|إباحي|سكس|محتوي للكبار|18\+)/;
+const SPAM_CTA = /(اشترك|سجل|كلمني|واتساب|واتس|خاص|تواصل|لينك في البايو|اضغط)/;
+const SPAM_CHAIN = /(انشر|اعمم|ابعت ل|بعت ل|forward|فوروارد)/;
+const SPAM_HAS_LINK = /(https?:\/\/|www\.|t\.me\/|\.com|\.net|\.org|\.io|\.me\b)/i;
+
+function spamVerdict(text) {
+  const raw = String(text || '');
+  if (!raw || raw.length > 900) return null;
+  const n = normalizeArabic(raw);
+  const link = SPAM_HAS_LINK.test(raw);
+  const safe = SPAM_SAFE.test(raw);
+
+  if (SPAM_SHORTENER.test(raw)) return { kind: 'shortener' };
+  if (SPAM_WORDS.test(n) && (link || SPAM_CTA.test(n))) return { kind: 'scam' };
+  if (/(كازينو|مراهنات|رهان|اباحي|إباحي|سكس|محتوي للكبار)/.test(n)) return { kind: 'adult-gambling' };
+  if (SPAM_CHAIN.test(n) && /(\b10\b|عشره|عشرة|١٠)/.test(n)) return { kind: 'chain' };
+  if (safe) return null;
+  return null;
+}
+
+const SPAM_LINE = {
+  shortener: 'اتمسحت رسالة {name}: لينك مختصر مشبوه.',
+  scam: 'اتمسحت رسالة {name}: كلام ربح واستثمار مع لينك.',
+  'adult-gambling': 'اتمسحت رسالة {name}: محتوى ممنوع هنا.',
+  chain: 'اتمسحت رسالة {name}: سلسلة نشر.'
+};
+
+async function spamGuard(chatId, msg, text, bot) {
+  if (!text || !kvReady()) return false;
+  if (msg.from && msg.from.id === GUARD_TARGET_ID) return false;
+  const verdict = spamVerdict(text);
+  if (!verdict) return false;
+
+  const self = await memberOf(chatId, bot.id);
+  if (!self.ok || self.member.status !== 'administrator' || self.member.can_delete_messages === false) return false;
+
+  const del = await tg('deleteMessage', { chat_id: chatId, message_id: msg.message_id });
+  const name = (msg.from && msg.from.first_name) || 'حد';
+  const line = (SPAM_LINE[verdict.kind] || SPAM_LINE.scam).replace('{name}', name);
+  await reply(chatId, msg.message_id, line);
+  try {
+    const key = 'spamlog:' + chatId;
+    const prev = await HISTORY_KV.get(key);
+    const arr = prev ? JSON.parse(prev) : [];
+    arr.push({ at: Date.now(), kind: verdict.kind, name, userId: msg.from && msg.from.id, text: String(text).slice(0, 200), deleted: !!(del && del.ok), err: (del && del.description) || null });
+    while (arr.length > 50) arr.shift();
+    await HISTORY_KV.put(key, JSON.stringify(arr), { expirationTtl: 60 * 60 * 24 * 90 });
+  } catch (e) { /* ignore */ }
+  return true;
+}
+
 /* ---------------------------------------------------------- the bodyguard */
 
 // A second bot that defends the group owner. Same Worker, same KV, different token
@@ -3158,6 +3215,7 @@ async function handleUpdate(update) {
   if (!isPrivate) await noteGroupMessage(chatId);
   if (!isPrivate) noteGroupText(chatId, msg, text);
   if (!isPrivate) await noteMember(chatId, msg);
+  if (!isPrivate && text && (await spamGuard(chatId, msg, text, bot))) return;
   if (text) await appendTalk(chatId, { n: msg.from.first_name || '', t: text, r: 'user' });
   if (!isPrivate) await maybeAnimate(chatId, msg);
 
