@@ -33,7 +33,7 @@
 const TG = 'https://api.telegram.org';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PATH = '/.netlify/functions/webhook';
-const VERSION = 'v29';
+const VERSION = 'v30';
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
@@ -1854,7 +1854,7 @@ const RECO_INSTRUCTION = [
   'حد طلب منك ترشيح.',
   'رشح فيلم أو اتنين بالكتير، بأسمائهم الحقيقية المشهورة، وسطر سبب لكل واحد بالعامية المصرية.',
   'ممنوع تختزع فيلم أو مسلسل مش موجود وممنوع تخترع اسم. لو مش متأكد من الاسم، رشح حاجة مشهورة مضمونة.',
-  'لو مش عارف ذوقه خالص، اسأله سؤال واحد بس الأول (مصري ولا أجنبي؟ فيلم ولا مسلسل؟) واستنى ردّه، ومترشحش قبل ما يرد.',
+  'لو مش عارف ذوقه خالص، ابعت سؤال واحد بس (مصري ولا أجنبي؟ فيلم ولا مسلسل؟) لوحده من غير أي ترشيح، واستنى ردّه قبل ما ترشح حاجة.',
   'لينك الموقع لازم يبقى في الرد: ' + SITE_URL
 ].join(' ');
 
