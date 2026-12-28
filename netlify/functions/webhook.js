@@ -235,7 +235,8 @@ const NL_PATTERNS = [
   ] },
   { action: 'ban', res: [
     /^(احظر|احظره|حظر|بانه|بان|بلوك|ban|block)( |$)/,
-    /^اعمله بلوك( |$)/
+    /^اعمله بلوك( |$)/,
+    /^(اقفله|اقفلها|سكره)( |$)/
   ] },
   { action: 'kick', res: [
     /^(اطرد|اطرده|اطردها|اطردي|طرد|طرده|اخرج|اخرجه|اطلع|اطلعه|شيله|شيلها|kick)( |$)/,
@@ -272,12 +273,12 @@ function stripVocative(n, botUsername) {
 
 function detectAdminIntent(text, botUsername) {
   const raw = String(text || '').trim();
-  if (!raw || raw.length > 90) return null;
+  if (!raw || raw.length > 200) return null;
   if (NL_QUESTION.test(normalizeArabic(raw))) return null;
 
   const n = stripVocative(normalizeArabic(raw), botUsername).replace(/[.!،,]+$/g, '').trim();
   if (!n) return null;
-  if (n.split(/\s+/).length > 6) return null;
+  if (n.split(/\s+/).length > 14) return null;
 
   for (const re of NL_AMBIGUOUS) {
     if (re.test(n) && !/^شيله?\s+من\s+الجروب/.test(n)) return { ambiguous: true };
@@ -294,10 +295,12 @@ function detectAdminIntent(text, botUsername) {
   if (hits.length > 1) return { ambiguous: true };
   // a duration after the name belongs to the action, not to the person
   const DURATION_WORD = /^(ساعه|ساعة|ساعات|دقيقه|دقيقة|دقايق|دقائق|يوم|يومين|ايام|أيام|اسبوع|أسبوع|شهر|شهرين|ثانيه|ثانية|ثواني|ثوانى|\d+[smhd]?)$/;
+  // "امسح الرسالة" و"اطلع بره" مش أسماء ناس
+  const OBJECT_WORD = /^(الرساله|الرسالة|الرسائل|الكلام|الكومنت|بره|من|الجروب|الشخص|العضو|اليوزر|ده|دي|دا|دول|بس|علي|على)$/;
   const name = n.slice(hits[0].len)
     .replace(/^(ده|دي|دا|دول|هو|هي|علي طول|على طول|من الجروب|بره من الجروب)\s*/g, '')
     .split(/\s+/)
-    .filter((w) => w && !DURATION_WORD.test(w))
+    .filter((w) => w && !DURATION_WORD.test(w) && !OBJECT_WORD.test(w))
     .join(' ')
     .trim();
   return { action: hits[0].action, name };
@@ -973,7 +976,7 @@ async function runAdminCommand(ctx) {
   // 3. what are we acting on: the name he typed first, the reply as the fallback
   const target = msg.reply_to_message || null;
   let named = null;
-  if (!target && ctx.name) {
+  if (ctx.name) {
     const found = await findMemberByName(chatId, ctx.name);
     if (found && found.ambiguous) {
       await reply(chatId, msg.message_id, 'فيه أكتر من واحد بالاسم ده: ' + found.ambiguous.join('، ') + '. اكتب الاسم كامل.');
@@ -991,7 +994,7 @@ async function runAdminCommand(ctx) {
     return;
   }
 
-  const targetUser = target ? target.from : { id: named.id, first_name: named.name, is_bot: false };
+  const targetUser = named ? { id: named.id, first_name: named.name, is_bot: false } : target.from;
   if (targetUser && targetUser.is_bot && targetUser.id === bot.id && action !== 'del') {
     await reply(chatId, msg.message_id, 'مش هعمل كده في نفسي 🙂');
     return;
@@ -1011,7 +1014,18 @@ async function runAdminCommand(ctx) {
     pin: 'can_pin_messages'
   }[action];
   if (rights.status === 'administrator' && needsRight && rights[needsRight] === false) {
-    await reply(chatId, msg.message_id, 'معنديش الصلاحية دي. اتأكد إنك مدينيها في إعدادات الأدمن.');
+    const RIGHT_NAME = {
+      can_delete_messages: 'مسح الرسائل',
+      can_restrict_members: 'حظر الأعضاء',
+      can_pin_messages: 'تثبيت الرسائل'
+    };
+    const label = RIGHT_NAME[needsRight] || needsRight;
+    await reply(chatId, msg.message_id, 'مش معايا صلاحية «' + label + '». افتح إعدادات الأدمن وعلّم عليها للبوت ده.');
+    if (kvReady()) {
+      try {
+        await HISTORY_KV.put('diag:admin', JSON.stringify({ at: Date.now(), stage: 'rights', bot: bot.id, chat: chatId, action, needsRight, rights }), { expirationTtl: 3600 });
+      } catch (e) { /* ignore */ }
+    }
     return;
   }
 
@@ -1095,6 +1109,11 @@ async function runAdminCommand(ctx) {
     res = { ok: false, description: e && e.message };
   }
 
+  if (kvReady()) {
+    try {
+      await HISTORY_KV.put('diag:admin', JSON.stringify({ at: Date.now(), stage: 'call', bot: bot.id, chat: chatId, action, target: targetUser && targetUser.id, status: (res && res.error_code) || null, description: (res && res.description) || null }), { expirationTtl: 3600 });
+    } catch (e) { /* ignore */ }
+  }
   await reply(chatId, msg.message_id, tgErrorText(res && res.description));
 }
 
