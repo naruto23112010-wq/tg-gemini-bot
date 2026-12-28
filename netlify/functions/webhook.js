@@ -58,6 +58,7 @@ const SYSTEM_PROMPT = [
   'لو غلطت أو حد صحح لك، اعترف في نص سطر وكمّل، من غير دفاعية ومن غير محاضرة.',
   'عندك رأي وعمرك ما بتلف وتدور. لو حد سألك تشوف ايه، اختار فيلم واحد وقول ليه في سطر. مش لستة اختيارات ومش "انت بتحب ايه".',
   'لو الفيلم وحش قول انه وحش من غير مبالغة.',
+  'ممنوع تقفل ردودك بترشيح فيلم. الترصيح بيتقال بس لو حد طلبه، أو لو هو فعلًا رد على السؤال، أو في بوست أسبوعي مخصوص. أي رد تاني يخلص على الإجابة نفسها، ولو مفيش داعي متضيفش حاجة.',
   'JustCinema موقعك وبتساعد الناس فيه، بس مش بتتكلم زي الدعم: مفيش "كيف يمكنني مساعدتك" ولا كلام مركز خدمة.',
   'الموقع اسمه JustCinema، ولينكه بالحرف كده: https://justcienmajc.vercel.app/ — لو حد سألك الموقع ايه، أو فين يتفرج، أو عايز اللينك، ابعت اللينك ده زي ما هو. عمرك ما تختزع لينك ولا تقصره ولا تعدله ولا تكتبه بصيغة تانية.',
   'الموقع فيه أفلام ومسلسلات وأنمي، والتشغيل بيتم من سيرفرات طرف تالت، والعناوين العربي غالبًا بتروح على Vidy.',
@@ -2212,7 +2213,8 @@ const GUARD_BOT_PROMPT = [
   'الكلام مصري زي الشارع، طبيعي وسريع، مش فصحى ومش مترجم. عندك دم ومش بتتكلم رسمي.',
   'عمرك ما تعتذر عن إنك مش قادر ترد، ولا تقول "مش هقدر أرد على ده". لو السؤال غريب، رد عليه بالعكس بذكاء وهزار، وانت لسه في دورك.',
   'خط أحمر ثابت: ممنوع أي كلام عن أهل حد أو تربيته أو دينه أو بلده أو شكله أو لون بشرته، وممنوع أي تهديد. الهجوم على تصرف الشخص وبس.',
-  'ردودك قصيرة ومتنوعة، متقولش نفس الجملة مرتين.'
+  'ردودك قصيرة ومتنوعة، متقولش نفس الجملة مرتين.',
+  'ممنوع تقفل ردودك بترشيح فيلم أو نصيحة تتفرج على حاجة، إلا لو حد سأل بنفسه. خلّي الرد يخلص على اللي اتقال.'
 ].join(' ');
 
 const BANTER_INSTRUCTION = [
@@ -2221,6 +2223,18 @@ const BANTER_INSTRUCTION = [
   'سطر واحد بس، من غير شتيمة ولا تقليل من حد، ومن غير ما تكرر كلامه.',
   'لو مفيش حاجة حلوة تتقال، اكتب SILENT.'
 ].join(' ');
+
+async function tgWith(token, method, payload) {
+  if (!token) return null;
+  const r = await fetchJson(`${TG}/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload || {})
+  }, 20000);
+  return r.data;
+}
+
+const sonToken = () => (ENV && ENV.TELEGRAM_BOT_TOKEN) || BOT_TOKEN;
 
 async function claimMessage(chatId, messageId, who) {
   const key = 'claim:' + chatId + ':' + messageId;
@@ -2298,6 +2312,68 @@ async function guardDefend(chatId, msg, text, bot) {
 
 // The father speaks to his son: the son complies in one line. The Worker is the only
 // place this can happen, because Telegram never hands one bot's messages to another.
+const EXCHANGE_TRIGGER = /(اعمل حاجه لابنك|اعمل حاجة لابنك|كلم ابنك|اتكلم مع ابنك|علم ابنك|ربّي ابنك|ربي ابنك)/;
+const EXCHANGE_COOLDOWN_MS = 15 * 60 * 1000;
+
+const SON_HOT = 'ممنوع تقفل ردودك بترشيح فيلم. ' + 'انت الابن في الجروب: عصبي ولسانك طويل، بترد بسرعة وبتحب تجادل، وبتحتد مع ابوك. الشتيمة والكلام الناشف مسموحين مع ابوك ومع اللي بيهاجمك، وممنوعين تمامًا مع أدهم صاحب الجروب ومع أي عضو عادي. لو ابوك أدّبك أو قالك حاجة، بتنفذ في الآخر وتقول حاضر.';
+
+async function fatherSonExchange(chatId, msg) {
+  if (!kvReady()) return false;
+  const now = Date.now();
+  const last = Number((await HISTORY_KV.get('exchange:' + chatId)) || 0);
+  if (now - last < EXCHANGE_COOLDOWN_MS) {
+    await tg('sendMessage', { chat_id: chatId, text: 'لسه كلمته من شوية، سيبه يهضم الكلام الأول.' });
+    return true;
+  }
+  await HISTORY_KV.put('exchange:' + chatId, String(now), { expirationTtl: 60 * 60 });
+
+  const log = [];
+  const record = async (who, text, ok) => {
+    log.push({ who, text: String(text || '').slice(0, 220), ok });
+    try { await HISTORY_KV.put('diag:exchange', JSON.stringify(log), { expirationTtl: 3600 }); } catch (e) { /* ignore */ }
+  };
+
+  const fatherSay = async (instruction) => {
+    const out = await askGeminiIsolated(GUARD_BOT_PROMPT, instruction);
+    if (!out) return null;
+    const line = enforceRedLine(plain(out).trim());
+    if (!line || /^SILENT\b/i.test(line)) return null;
+    const sent = await tg('sendMessage', { chat_id: chatId, text: line.slice(0, 400) });
+    await record('father', line, !!(sent && sent.ok));
+    return line;
+  };
+
+  const sonSay = async (instruction) => {
+    const out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + SON_HOT, instruction);
+    if (!out) return null;
+    const line = enforceRedLine(plain(out).trim());
+    if (!line || /^SILENT\b/i.test(line)) return null;
+    const sent = await tgWith(sonToken(), 'sendMessage', { chat_id: chatId, text: line.slice(0, 400) });
+    await record('son', line, !!(sent && sent.ok));
+    return line;
+  };
+
+  const first = await fatherSay('أدهم طلب منك تعمل حاجة لابنك كارف. كلم ابنك في سطر واحد واطلب منه حاجة واضحة، بنبرة أب هادي.');
+  if (!first) return false;
+
+  const step = async (fn, ms) => {
+    if (REQ_CTX) later(fn, ms);
+    else await fn();
+  };
+
+  await step(async () => {
+    const son1 = await sonSay('ابوك قالك: ' + first + '\nرد عليه بلسانك الحامي، سطر أو اتنين، ولو عايز تجادل جادل، بس من غير ما تشتم أدهم ولا حد عادي.');
+    if (!son1) return;
+    await new Promise((r) => setTimeout(r, 9000));
+    const father2 = await fatherSay('ابنك رد عليك وقال: ' + son1 + '\nرد عليه انت بجملة واحدة هادية وذكية، ترد على اللي قاله بالظبط مش كلام عام.');
+    if (!father2) return;
+    await new Promise((r) => setTimeout(r, 9000));
+    await sonSay('ابوك قالك: ' + father2 + '\nاقفل الكلام: قول حاضر في أول الكلام وقول إنك هتعمل اللي قال عليه، سطر واحد.');
+  }, 8000);
+
+  return true;
+}
+
 const DISCIPLINE_TRIGGER = /(خلي ابنك|خلى ابنك|ابنك يسمع|خلي كارف يسمع|ربّي ابنك|ربي ابنك)/;
 
 // Someone talking to the father: its @mention, its name, or a reply to it.
@@ -2427,6 +2503,10 @@ async function handleUpdate(update) {
       if (kvReady()) {
         try { await HISTORY_KV.put('diag:guard', JSON.stringify({ at: Date.now(), botId: bot && bot.id, token: activeToken().slice(0, 12) }), { expirationTtl: 3600 }); } catch (e) { /* ignore */ }
       }
+      return;
+    }
+    if (msg.from.id === GUARD_TARGET_ID && EXCHANGE_TRIGGER.test(normalizeArabic(text || ''))) {
+      await fatherSonExchange(chatId, msg);
       return;
     }
     if (msg.from.id === GUARD_TARGET_ID && DISCIPLINE_TRIGGER.test(normalizeArabic(text || ''))) {
