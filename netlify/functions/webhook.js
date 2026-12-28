@@ -2513,7 +2513,8 @@ async function weeklyFilmTick(nowMs) {
   } catch (e) { /* ignore */ }
 
   const genre = nextFilmGenre(hist);
-  const out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + FILM_INSTRUCTION.replace('{genre}', genre), 'اختار فيلم النوع ده');
+  let out = null;
+  try { out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + FILM_INSTRUCTION.replace('{genre}', genre), 'اختار فيلم النوع ده'); } catch (e) { out = null; }
   tries.n += 1;
   try { await HISTORY_KV.put(FILM_TRIES_KEY, JSON.stringify(tries), { expirationTtl: 60 * 60 * 24 * 8 }); } catch (e) { /* ignore */ }
 
@@ -2543,6 +2544,144 @@ async function weeklyFilmTick(nowMs) {
     await HISTORY_KV.put('diag:film', JSON.stringify({ at: now, week: p.date, genre, title: post.title, text: post.text, ok: true }), { expirationTtl: 60 * 60 * 24 * 8 });
   } catch (e) { /* ignore */ }
   return posted;
+}
+
+
+/* ------------------------------------------------------------ daily quiz */
+// One question a day about films, one cron, one KV key per day. The answer check is
+// deliberately generous: a wrong "غلط" on a right answer is the failure that matters.
+const QUIZ_HOUR = 20;                 // Cairo
+const QUIZ_DAY_KEY = 'quiz:day';
+const QUIZ_OPEN_KEY = (chatId) => 'quiz:open:' + chatId;
+const QUIZ_SCORE_KEY = (chatId) => 'quiz:score:' + chatId;
+
+const QUIZ_INSTRUCTION = [
+  'سؤال يومي عن السينما لمجموعة بتحب الأفلام. سؤال واحد واضح، إجابته كلمة أو اسم.',
+  'اختار حاجة مشهورة يعرفها الناس العادية، ومتسألش عن تفاصيل صغيرة ولا تواريخ.',
+  'الصيغة بالحرف، تلات سطور وبس:',
+  'سؤال: <السؤال>',
+  'جواب: <الجواب الصح>',
+  'بدائل: <كل الطرق اللي الناس هتكتب بيها الجواب، مفصولة بـ |>',
+  'البدائل تشمل الاسم بالعربي وبالانجليزي ولو فيه اختصار. متكتبش أي كلام تاني.'
+].join('\n');
+
+function normAnswer(x) {
+  return normalizeArabic(String(x || ''))
+    .replace(/^ال/, '')
+    .replace(/[^\w\u0621-\u064A\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function editDistance(a, b) {
+  const m = a.length, n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+function quizMatches(text, quiz) {
+  if (!quiz || !quiz.answer) return false;
+  const t = normAnswer(text);
+  if (!t || t.length > 60) return false;
+  const cands = [quiz.answer].concat(quiz.aliases || []).map(normAnswer).filter(Boolean);
+  for (const c of cands) {
+    if (!c) continue;
+    if (t === c) return true;
+    if (c.length >= 5 && (t.includes(c) || (t.length >= 5 && c.includes(t)))) return true;
+    if (c.length >= 4 && editDistance(t, c) <= (c.length >= 8 ? 2 : 1)) return true;
+  }
+  return false;
+}
+
+async function quizTick(nowMs) {
+  if (!kvReady() || !BOT_TOKEN) return 0;
+  if (ACTIVE_BOT && ACTIVE_BOT.isGuard) return 0;
+  const now = nowMs || Date.now();
+  const p = cairoParts(now);
+  if (p.hour < QUIZ_HOUR) return 0;
+  const done = await HISTORY_KV.get(QUIZ_DAY_KEY);
+  if (done === p.date) return 0;
+  const chats = await filmChats();
+  if (!chats.length) return 0;
+
+  let out = null;
+  try { out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + QUIZ_INSTRUCTION, 'هات سؤال النهاردة'); } catch (e) { out = null; }
+  if (!out) return 0;
+  const qLine = (String(out).match(/سؤال\s*[:：]\s*(.+)/) || [])[1] || '';
+  const aLine = (String(out).match(/جواب\s*[:：]\s*(.+)/) || [])[1] || '';
+  const altLine = (String(out).match(/بدائل\s*[:：]\s*(.+)/) || [])[1] || '';
+  if (!qLine || !aLine) return 0;
+
+  const quiz = {
+    date: p.date,
+    question: qLine.trim().slice(0, 300),
+    answer: aLine.trim().slice(0, 80),
+    aliases: altLine.split('|').map((x) => x.trim()).filter(Boolean).slice(0, 8),
+    at: now
+  };
+  const text = ('سؤال النهاردة: ' + quiz.question + '\n\nاللي يعرف يكتب الجواب هنا.').slice(0, 500);
+
+  let posted = 0;
+  for (const chatId of chats) {
+    const sent = await tgWith(sonToken(), 'sendMessage', { chat_id: chatId, text });
+    if (sent && sent.ok) {
+      posted++;
+      try { await HISTORY_KV.put(QUIZ_OPEN_KEY(chatId), JSON.stringify(quiz), { expirationTtl: 60 * 60 * 36 }); } catch (e) { /* ignore */ }
+      await appendTalk(chatId, { n: 'كارف', t: text, r: 'bot' });
+    }
+  }
+  if (!posted) return 0;
+  try {
+    await HISTORY_KV.put(QUIZ_DAY_KEY, p.date, { expirationTtl: 60 * 60 * 24 * 40 });
+    await HISTORY_KV.put('diag:quiz', JSON.stringify(Object.assign({ ok: true }, quiz)), { expirationTtl: 60 * 60 * 24 * 8 });
+  } catch (e) { /* ignore */ }
+  return posted;
+}
+
+// The leaderboard, on demand.
+const QUIZ_BOARD = /(النتايج|النتائج|المتصدرين|المتصدر|الاسكور|سكور|score|مين الاول|مين الأول|ترتيب المسابقة)/;
+
+async function quizBoard(chatId, msg) {
+  let board = {};
+  try { board = JSON.parse(await HISTORY_KV.get(QUIZ_SCORE_KEY(chatId)) || '{}') || {}; } catch (e) { board = {}; }
+  const rows = Object.values(board).filter((r) => r && r.n).sort((a, b) => b.n - a.n).slice(0, 5);
+  if (!rows.length) {
+    await reply(chatId, msg.message_id, 'لسه محدش جاب حاجة صح. نبدأ بالنهاردة.');
+    return true;
+  }
+  const lines = rows.map((r, i) => (i + 1) + '. ' + r.name + ' - ' + r.n).join('\n');
+  await reply(chatId, msg.message_id, 'الترتيب:\n' + lines);
+  return true;
+}
+
+// An answer in the group. Only a confident match speaks; anything else is ignored.
+async function quizAnswer(chatId, msg, text) {
+  if (!kvReady() || !text) return false;
+  let quiz = null;
+  try { quiz = JSON.parse(await HISTORY_KV.get(QUIZ_OPEN_KEY(chatId)) || 'null'); } catch (e) { quiz = null; }
+  if (!quiz || !quiz.answer) return false;
+  if (normalizeArabic(text).length > 80) return false;
+  if (!quizMatches(text, quiz)) return false;
+
+  const who2 = msg.from.first_name || 'حد';
+  let board = {};
+  try { board = JSON.parse(await HISTORY_KV.get(QUIZ_SCORE_KEY(chatId)) || '{}') || {}; } catch (e) { board = {}; }
+  const rec = board[msg.from.id] || { name: who2, n: 0 };
+  rec.name = who2;
+  rec.n = (rec.n || 0) + 1;
+  board[msg.from.id] = rec;
+  try { await HISTORY_KV.put(QUIZ_SCORE_KEY(chatId), JSON.stringify(board), { expirationTtl: 60 * 60 * 24 * 365 }); } catch (e) { /* ignore */ }
+  await reply(chatId, msg.message_id, 'صح يا ' + who2 + '، الجواب ' + quiz.answer + '. ده رقم ' + rec.n + ' ليك.');
+  return true;
 }
 
 /* ---------------------------------------------------------- the bodyguard */
@@ -3033,6 +3172,13 @@ async function handleUpdate(update) {
   // "مش عارف أشوف إيه" / "رشحلي فيلم": a recommendation, with the link
   if (!isPrivate && text && RECO_TRIGGER.test(normalizeArabic(text))) {
     if (await recommendFilms(chatId, msg, text)) return;
+  }
+
+  // the daily quiz: a confident right answer is scored, anything else is left alone
+  if (!isPrivate && text && !cmd) {
+    const nQ = normalizeArabic(text);
+    if (QUIZ_BOARD.test(nQ)) { if (await quizBoard(chatId, msg)) return; }
+    if (await quizAnswer(chatId, msg, text)) return;
   }
 
   const family = FAMILY_TERMS.test(paddedNorm(text || ''));
