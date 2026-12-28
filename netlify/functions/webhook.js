@@ -44,8 +44,8 @@ const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '';
 // Blobs has no context in this deploy shape, and the owner does not want
 // another setup step. Flip to 'on' only if a working store is ever wired up.
 const RULES_SELF_SERVICE = process.env.RULES_SELF_SERVICE === 'on';
-const MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
-const FALLBACK_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+const MODEL = (process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite').trim();
+const FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite-preview'];
 
 const SYSTEM_PROMPT = [
   'انت كارف، واحد من الشباب في جروب تليجرام مصري، صاحب الجروب اللي بيفهم في الأفلام، مش مساعد خدمة عملاء.',
@@ -166,7 +166,7 @@ function matchVocative(text) {
   if (!s) return null;
 
   const hits = [];
-  for (const w of ['كارف', 'jb']) {
+  for (const w of ['كارف', 'كارب', 'الكارف', 'الكارب', 'كرف', 'كيرف', 'karf', 'karb', 'karaf', 'kerf', 'karv', 'jb']) {
     for (const i of standaloneIndexes(s, w)) hits.push({ i, len: w.length, word: w.toLowerCase() });
   }
   for (const i of standaloneIndexes(s, 'بوت')) {
@@ -392,6 +392,23 @@ async function fetchJson(url, options, timeoutMs) {
   }
 }
 
+const BOT_IDS = { '9139382022': 'son', '9192593020': 'father' };
+
+async function logOutbound(payload, token) {
+  if (!kvReady() || !payload || !payload.text) return;
+  try {
+    const sentBy = BOT_IDS[String(token || '').split(':')[0]] || String(token || '').split(':')[0];
+    const wrote = (ACTIVE_BOT && ACTIVE_BOT.isGuard) ? 'father' : 'son';
+    const prev = await HISTORY_KV.get('diag:out');
+    const arr = prev ? JSON.parse(prev) : [];
+    const rec = { at: Date.now(), chat: payload.chat_id, sentBy, wrote, text: String(payload.text).slice(0, 140) };
+    arr.push(rec);
+    while (arr.length > 10) arr.shift();
+    await HISTORY_KV.put('diag:out', JSON.stringify(arr), { expirationTtl: 3600 });
+    if (sentBy !== wrote) await HISTORY_KV.put('diag:mismatch', JSON.stringify(rec), { expirationTtl: 3600 });
+  } catch (e) { /* ignore */ }
+}
+
 async function tg(method, payload) {
   const { status, data } = await fetchJson(
     `${TG}/bot${activeToken()}/${method}`,
@@ -405,6 +422,7 @@ async function tg(method, payload) {
   if (status >= 400 || (data && data.ok === false)) {
     console.error('telegram', method, status, JSON.stringify(data).slice(0, 300));
   }
+  if (method === 'sendMessage' && data && data.ok) await logOutbound(payload, activeToken());
   return data || {};
 }
 
@@ -492,6 +510,43 @@ function remember(chatId, role, text, name) {
     list.shift();
   }
   history.set(chatId, list);
+}
+
+/* --------------------------------------------------- durable chat memory */
+// Cloudflare starts a fresh instance per request, so the Map above is only a cache.
+// What the bot really remembers across messages lives in KV: the last turns of the
+// chat, both sides, written on every message and read before every reply.
+const TALK_MAX = 18;
+const talkKey = (chatId) => 'talk:' + chatId;
+
+async function loadTalk(chatId) {
+  if (!kvReady()) return [];
+  try {
+    const raw = await HISTORY_KV.get(talkKey(chatId));
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) { return []; }
+}
+
+async function appendTalk(chatId, entry) {
+  if (!kvReady() || !entry || !entry.t) return;
+  try {
+    const arr = await loadTalk(chatId);
+    const last = arr[arr.length - 1];
+    if (last && last.t === String(entry.t).slice(0, 240) && Date.now() - last.ts < 8000) return;
+    arr.push({ n: String(entry.n || '').slice(0, 40), t: String(entry.t).slice(0, 240), r: entry.r || 'user', ts: Date.now() });
+    while (arr.length > TALK_MAX) arr.shift();
+    await HISTORY_KV.put(talkKey(chatId), JSON.stringify(arr), { expirationTtl: 60 * 60 * 24 * 14 });
+  } catch (e) { /* ignore */ }
+}
+
+const TALK_WHO = { bot: 'كارف', father: 'الفحل' };
+
+function talkBlock(arr) {
+  if (!arr || arr.length < 2) return '';
+  const lines = arr.slice(-12).map((e) => (TALK_WHO[e.r] || e.n || 'حد') + ': ' + e.t);
+  return '\n\nآخر الكلام في الجروب ده، من الأقدم للأحدث (دي ذاكرتك، اربط ردك بيها):\n' + lines.join('\n').slice(-1600) +
+    '\n\nردودك اللي فوق باينة: متبدأش ردك بنفس الكلمات اللي بدأت بيها قبل كده، وغيّر شكل الجملة. لو حد رجع لحاجة اتقالت، اربطها في كلمتين.';
 }
 
 async function reply(chatId, messageId, text) {
@@ -992,8 +1047,11 @@ async function runAdminCommand(ctx) {
 
 /* ----------------------------------------------------------------- gemini */
 
-async function generate(model, contents, systemText) {
-  const body = { contents, generationConfig: { maxOutputTokens: 500 } };
+async function generate(model, contents, systemText, opts) {
+  const cfg = { maxOutputTokens: 500, temperature: 0.95, topP: 0.95 };
+  // the 3.5/3.8 flash models think before answering, which eats the whole reply budget
+  if (/^gemini-(3\.[5-9]|[4-9])/.test(model)) cfg.thinkingConfig = { thinkingBudget: 0 };
+  const body = { contents, generationConfig: cfg };
   if (systemText) body.systemInstruction = { parts: [{ text: systemText }] };
   return fetchJson(
     `${GEMINI}/${model}:generateContent`,
@@ -1002,7 +1060,7 @@ async function generate(model, contents, systemText) {
       headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
       body: JSON.stringify(body)
     },
-    20000
+    (opts && opts.timeoutMs) || 20000
   );
 }
 
@@ -1052,7 +1110,7 @@ async function askGemma(contents, systemText, deadline) {
 }
 
 async function askGemini(chatId, userText, systemPrompt, image, speaker) {
-  const sys = systemPrompt || activePrompt();
+  const sys = (systemPrompt || activePrompt()) + talkBlock(await loadTalk(chatId));
   const past = history.get(chatId) || [];
   const contents = past.map((m) => ({ role: m.role, parts: [{ text: m.name ? m.name + ': ' + m.text : m.text }] }));
   const parts = [{ text: speaker ? speaker + ': ' + userText : userText }];
@@ -1063,7 +1121,7 @@ async function askGemini(chatId, userText, systemPrompt, image, speaker) {
   const deadline = Date.now() + 25000;
 
   for (const model of order) {
-    let res = await generate(model, contents, sys);
+    let res = await generate(model, contents, sys, { timeoutMs: model === order[0] ? 14000 : 9000 });
 
     if (res.status === 400 && /system/i.test(JSON.stringify(res.data || {}))) {
       const inline = contents.slice(0, -1).concat([
@@ -1105,7 +1163,7 @@ async function askGeminiIsolated(systemPrompt, userText) {
   const order = [workingModel, ...FALLBACK_MODELS.filter((m) => m !== workingModel)];
   const deadline = Date.now() + 25000;
   for (const model of order) {
-    const res = await generate(model, contents, systemPrompt);
+    const res = await generate(model, contents, systemPrompt, { timeoutMs: model === order[0] ? 14000 : 9000 });
     if (res.status === 429 || res.status === 404 || res.status >= 400) continue;
     const out = pullText(res.data);
     if (!out.text) continue;
@@ -2234,6 +2292,7 @@ async function tgWith(token, method, payload) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload || {})
   }, 20000);
+  if (method === 'sendMessage' && r.data && r.data.ok) await logOutbound(payload, token);
   return r.data;
 }
 
@@ -2380,7 +2439,7 @@ async function fatherSonExchange(chatId, msg) {
 const DISCIPLINE_TRIGGER = /(خلي ابنك|خلى ابنك|ابنك يسمع|خلي كارف يسمع|ربّي ابنك|ربي ابنك)/;
 
 // Someone talking to the father: its @mention, its name, or a reply to it.
-const FATHER_NAME = /(^|\s)(يا\s+)?(فحل|الفحل|فحل بوت)(\s|$)/;
+const FATHER_NAME = /(^|\s)(يا\s+)?(فحل|الفحل|فحل بوت|fa7l|fahl|el\s*fa7l|elfa7l)(\s|$)/;
 
 function addressedToFather(msg, text, bot) {
   if (!bot) return false;
@@ -2393,6 +2452,32 @@ function addressedToFather(msg, text, bot) {
   return FATHER_NAME.test(' ' + clean + ' ');
 }
 
+const SON_USERNAME = 'el_karf_bot';
+const FATHER_USERNAME = 'el_fa7l_bot';
+const SON_NAME_RE = /(^|\s)(يا\s+)?(كارف|كارب|الكارف|الكارب|كرف|كيرف|karf|karb|karaf|kerf|karv|jb)(\s|$)/;
+// "يا ابني" و"يا واد" كلام عيلة: الأب بس هو اللي ينادي بيه ابنه، مش عضو عادي
+const FAMILY_TERMS = /(^|\s)(يا\s+)?(ابني|ابنى|وابني|واد|الواد|بني|ولدي)(\s|$)/;
+
+function paddedNorm(text) {
+  return ' ' + normalizeArabic(String(text || '')).replace(/[^\w\u0621-\u064A\s]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+}
+
+function mentionsToken(text, username) {
+  return !!username && String(text || '').toLowerCase().includes('@' + username);
+}
+
+function addressedToOtherBot(msg, text, bot) {
+  const iAmFather = !!(ACTIVE_BOT && ACTIVE_BOT.isGuard);
+  const otherUser = iAmFather ? SON_USERNAME : FATHER_USERNAME;
+  const ownUser = iAmFather ? FATHER_USERNAME : SON_USERNAME;
+  if (mentionsToken(text, ownUser)) return false;
+  if (mentionsToken(text, otherUser)) return true;
+  const replied = msg.reply_to_message && msg.reply_to_message.from;
+  if (replied && replied.username && String(replied.username).toLowerCase() === otherUser) return true;
+  const p = paddedNorm(text);
+  return iAmFather ? SON_NAME_RE.test(p) : FATHER_NAME.test(p);
+}
+
 async function fatherAnswer(chatId, msg, text, bot) {
   const claim = await claimMessage(chatId, msg.message_id, 'father');
   if (claim !== 'father') return false;
@@ -2400,6 +2485,7 @@ async function fatherAnswer(chatId, msg, text, bot) {
   if (out.kind !== 'ok') return false;
   const said = enforceRedLine(plain(out.text).trim());
   if (!said) return false;
+  await appendTalk(chatId, { n: 'الفحل', t: said, r: 'father' });
   let sent = await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 400), reply_parameters: { message_id: msg.message_id } });
   if (!sent || !sent.ok) sent = await tg('sendMessage', { chat_id: chatId, text: said.slice(0, 400) });
   if (kvReady()) {
@@ -2508,6 +2594,9 @@ async function handleUpdate(update) {
       }
       return;
     }
+    if (text) await appendTalk(chatId, { n: msg.from.first_name || '', t: text, r: 'user' });
+    // a message addressed to the son is the son's, even though it reaches this bot too
+    if (text && addressedToOtherBot(msg, text, bot)) return;
     if (msg.from.id === GUARD_TARGET_ID && EXCHANGE_TRIGGER.test(normalizeArabic(text || ''))) {
       await fatherSonExchange(chatId, msg);
       return;
@@ -2596,7 +2685,11 @@ async function handleUpdate(update) {
   if (!isPrivate) noteRecent(chatId, msg);
   if (!isPrivate) await noteGroupMessage(chatId);
   if (!isPrivate) noteGroupText(chatId, msg, text);
+  if (!isPrivate && text) await appendTalk(chatId, { n: msg.from.first_name || '', t: text, r: 'user' });
   if (!isPrivate) await maybeAnimate(chatId, msg);
+
+  // the father's messages are the father's: the son never answers them, in any voice
+  if (!isPrivate && text && addressedToOtherBot(msg, text, bot)) return;
 
   // "لخصلي": a summary of what the group has been saying, on demand
   if (!isPrivate && text && SUMMARY_TRIGGER.test(normalizeArabic(text))) {
@@ -2608,7 +2701,10 @@ async function handleUpdate(update) {
     if (await recommendFilms(chatId, msg, text)) return;
   }
 
-  const addressed = isPrivate || mentioned || repliedToBot || !!matchVocative(text) || photoQuestionReply;
+  const family = FAMILY_TERMS.test(paddedNorm(text || ''));
+  if (!isPrivate && family && !mentioned && !repliedToBot && !(msg.from && msg.from.is_bot)) return;
+  const addressed = isPrivate || mentioned || repliedToBot || !!matchVocative(text) ||
+    (family && !!(msg.from && msg.from.is_bot)) || photoQuestionReply;
 
   // A hard slur or curse aimed at the bot is treated like one aimed at a member.
   // Mild insults stay verbal: the line is the severity of the words, not the target.
@@ -2699,6 +2795,7 @@ async function handleUpdate(update) {
     if (kvReady()) {
       try {
         await HISTORY_KV.put('diag:son', JSON.stringify({ at: Date.now(), chat: chatId, model: workingModel, text: said.slice(0, 400), user: clean.slice(0, 120) }), { expirationTtl: 3600 });
+        await appendTalk(chatId, { n: 'كارف', t: said, r: 'bot' });
       } catch (e) { /* ignore */ }
     }
     if (!isPrivate) await maybeBanter(chatId, msg, said, bot);
