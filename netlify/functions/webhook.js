@@ -2692,7 +2692,7 @@ async function handleUpdate(update) {
   if (!isPrivate) noteRecent(chatId, msg);
   if (!isPrivate) await noteGroupMessage(chatId);
   if (!isPrivate) noteGroupText(chatId, msg, text);
-  if (!isPrivate && text) await appendTalk(chatId, { n: msg.from.first_name || '', t: text, r: 'user' });
+  if (text) await appendTalk(chatId, { n: msg.from.first_name || '', t: text, r: 'user' });
   if (!isPrivate) await maybeAnimate(chatId, msg);
 
   // the father's messages are the father's: the son never answers them, in any voice
