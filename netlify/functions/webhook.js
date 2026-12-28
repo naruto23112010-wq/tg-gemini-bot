@@ -2246,6 +2246,149 @@ async function silenceTick(nowMs) {
   return posted;
 }
 
+
+/* ------------------------------------------------------ film of the week */
+// One film every Friday, Cairo afternoon, in Just Bot's voice: a pick, two or
+// three lines on why, and the site link. Once a week at most, and it skips the
+// week rather than posting filler.
+const FILM_WEEKDAY = 5;              // Friday, 0 = Sunday
+const FILM_HOUR = 14;                // Cairo time
+const FILM_STATE_KEY = 'film:week';   // the Cairo date it last posted on
+const FILM_TRIES_KEY = 'film:tries';  // { week, n }: at most three attempts a Friday
+const FILM_HIST_KEY = 'film:hist';
+const FILM_MAX_TRIES = 3;
+const FILM_HIST_MAX = 12;
+const FILM_GENRES = [
+  'دراما مصرية', 'أكشن أجنبي', 'كوميدي مصري', 'جريمة ومافيا', 'خيال علمي',
+  'كلاسيكيات مصرية', 'أنيمي', 'رعب', 'رومانسي', 'فيلم أجنبي حديث'
+];
+
+function cairoParts(ms) {
+  try {
+    const d = new Date(ms);
+    const fmt = (o) => new Intl.DateTimeFormat('en-GB', Object.assign({ timeZone: 'Africa/Cairo' }, o)).format(d);
+    const wd = fmt({ weekday: 'short' });
+    const map = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    return {
+      weekday: wd in map ? map[wd] : -1,
+      hour: cairoHour(ms),
+      date: fmt({ year: 'numeric' }) + '-' + fmt({ month: '2-digit' }) + '-' + fmt({ day: '2-digit' })
+    };
+  } catch (e) {
+    return { weekday: -1, hour: 12, date: 'unknown' };
+  }
+}
+
+const FILM_INSTRUCTION = [
+  'ده بوست الأسبوع عن فيلم واحد. النوع المطلوب: {genre}.',
+  'القاعدة اللي بتمنع ترشيح فيلم في الردود العادية مش بتنطبق هنا، ده البوست الوحيد المسموح فيه.',
+  'اختار فيلم واحد موجود فعلًا ومشهور، متأكد منه 100%. متخترعش عنوان ولا مخرج ولا سنة.',
+  'اكتب جملتين بس بالظبط، بصوتك انت بالعامية المصرية: الفيلم ده ايه وليه يستاهل، برأيك انت.',
+  'من غير مبالغة: متكررش المؤكدات (بجد، فعلًا، جدًا، مهما) ومتراكمش صفات على بعض. كلام متكلم بيه مش مكتوب.',
+  'ممنوع: مقدمات زي "فيلم النهاردة" أو "أهلاً بيكم"، ممنوع قوايم، ممنوع أكتر من فيلم، ممنوع سؤال في الآخر، وممنوع كلام عن السينما عموماً.',
+  'الصيغة بالحرف: السطر الأول "فيلم: <اسم الفيلم>" وبعده سطرين لتلاتة من كلامك.',
+  'لو مفيش فيلم في النوع ده يستاهل فعلًا، اكتب SILENT وبس.'
+].join('\n');
+
+function nextFilmGenre(hist) {
+  const recent = (hist || []).slice(-6).map((h) => h && h.genre).filter(Boolean);
+  for (const g of FILM_GENRES) if (!recent.includes(g)) return g;
+  return FILM_GENRES[(hist || []).length % FILM_GENRES.length];
+}
+
+function normTitle(t) {
+  return normalizeArabic(String(t || '')).replace(/[^\w\u0621-\u064A\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function buildFilmPost(out, hist) {
+  const lines = String(out || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return null;
+  let title = '';
+  const at = lines.findIndex((l) => /^فيلم\s*[:：]/.test(l));
+  if (at >= 0) {
+    title = lines[at].replace(/^فيلم\s*[:：]\s*/, '').trim();
+    lines.splice(at, 1);
+  } else {
+    title = lines.shift().replace(/^فيلم\s*[:：]?\s*/, '').trim();
+  }
+  title = title.slice(0, 80);
+  if (!title) return null;
+  const seen = (hist || []).some((h) => normTitle(h && h.title) === normTitle(title));
+  if (seen) return null;
+  const body = enforceRedLine(lines.join(' ').replace(/\s+/g, ' ').trim()).slice(0, 400);
+  if (!body) return null;
+  return { title, text: ('🎬 ' + title + '\n\n' + body + '\n\n' + SITE_URL).slice(0, 700) };
+}
+
+async function filmChats() {
+  const fixed = String((typeof ENV !== 'undefined' && ENV && ENV.FILM_CHAT_ID) || process.env.FILM_CHAT_ID || '').trim();
+  if (fixed) return [Number(fixed)].filter(Boolean);
+  try {
+    const idx = await HISTORY_KV.get(SILENCE_INDEX_KEY, 'json');
+    if (Array.isArray(idx) && idx.length) return idx.slice(0, 3).map(Number).filter(Boolean);
+  } catch (e) { /* ignore */ }
+  return [];
+}
+
+async function weeklyFilmTick(nowMs) {
+  if (!kvReady() || !BOT_TOKEN) return 0;
+  if (ACTIVE_BOT && ACTIVE_BOT.isGuard) return 0;
+  const now = nowMs || Date.now();
+  const p = cairoParts(now);
+  if (p.weekday !== FILM_WEEKDAY || p.hour < FILM_HOUR) return 0;
+
+  const done = await HISTORY_KV.get(FILM_STATE_KEY);
+  if (done === p.date) return 0;
+
+  let tries = { week: p.date, n: 0 };
+  try {
+    const raw = await HISTORY_KV.get(FILM_TRIES_KEY);
+    if (raw) { const j = JSON.parse(raw); if (j && j.week === p.date) tries = j; }
+  } catch (e) { /* ignore */ }
+  if (tries.n >= FILM_MAX_TRIES) return 0;
+
+  const chats = await filmChats();
+  if (!chats.length) return 0;
+
+  let hist = [];
+  try {
+    const raw = await HISTORY_KV.get(FILM_HIST_KEY);
+    if (raw) { const j = JSON.parse(raw); if (Array.isArray(j)) hist = j; }
+  } catch (e) { /* ignore */ }
+
+  const genre = nextFilmGenre(hist);
+  const out = await askGeminiIsolated(SYSTEM_PROMPT + '\n\n' + FILM_INSTRUCTION.replace('{genre}', genre), 'اختار فيلم النوع ده');
+  tries.n += 1;
+  try { await HISTORY_KV.put(FILM_TRIES_KEY, JSON.stringify(tries), { expirationTtl: 60 * 60 * 24 * 8 }); } catch (e) { /* ignore */ }
+
+  const post = out && !/^SILENT\b/i.test(String(out).trim()) ? buildFilmPost(out, hist) : null;
+  if (!post) {
+    try {
+      await HISTORY_KV.put('diag:film', JSON.stringify({ at: now, week: p.date, genre, skipped: true, raw: String(out || '').slice(0, 200) }), { expirationTtl: 60 * 60 * 24 * 8 });
+    } catch (e) { /* ignore */ }
+    return 0;
+  }
+
+  let posted = 0;
+  for (const chatId of chats) {
+    const sent = await tgWith(sonToken(), 'sendMessage', { chat_id: chatId, text: post.text });
+    if (sent && sent.ok) {
+      posted++;
+      await appendTalk(chatId, { n: 'كارف', t: post.text, r: 'bot' });
+    }
+  }
+  if (!posted) return 0;
+
+  try {
+    await HISTORY_KV.put(FILM_STATE_KEY, p.date, { expirationTtl: 60 * 60 * 24 * 40 });
+    hist.push({ title: post.title, genre, date: p.date });
+    while (hist.length > FILM_HIST_MAX) hist.shift();
+    await HISTORY_KV.put(FILM_HIST_KEY, JSON.stringify(hist), { expirationTtl: 60 * 60 * 24 * 400 });
+    await HISTORY_KV.put('diag:film', JSON.stringify({ at: now, week: p.date, genre, title: post.title, text: post.text, ok: true }), { expirationTtl: 60 * 60 * 24 * 8 });
+  } catch (e) { /* ignore */ }
+  return posted;
+}
+
 /* ---------------------------------------------------------- the bodyguard */
 
 // A second bot that defends the group owner. Same Worker, same KV, different token
