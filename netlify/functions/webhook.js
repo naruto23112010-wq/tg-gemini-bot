@@ -217,19 +217,26 @@ const ALIAS_LOOKUP = (() => {
    it could be two different actions we ask instead of guessing. */
 const NL_PATTERNS = [
   { action: 'unmute', res: [
-    /^(فك الكتم|فكك|فكه|الغي الكتم|الغى الكتم|unmute)( |$)/
+    /^(فك الكتم|فكك|فكه|فكها|الغي الكتم|الغى الكتم|unmute)( |$)/,
+    /^(رجعه|رجعها|ارجعه|ارجعها)( |$)/
   ] },
   { action: 'mute', res: [
-    /^(اسكت|اكتم|كتم|ميوت|mute|shut up)$/,
-    /^(اسكته|اسكتيه|اكتمه|كتمه)( |$)/,
-    /^خليه يسكت( |$)/
+    /^(اسكت|اكتم|كتم|ميوت|mute|shut up)( |$)/,
+    /^(اسكته|اسكتها|اسكتيه|اكتمه|اكتمها|اكتمو|كتمه|كتمها)( |$)/,
+    /^خليه يسكت( |$)/,
+    /^خليها تسكت( |$)/
+  ] },
+  { action: 'warn', res: [
+    /^(حذره|حذرها|حذرهم|اديله تحذير|اديها تحذير|اديهم تحذير|إنذار|انذار|تحذير|warn)( |$)/,
+    /^خده بالرقيق( |$)/,
+    /^خدها بالرقيق( |$)/
   ] },
   { action: 'ban', res: [
     /^(احظر|احظره|حظر|بانه|بان|بلوك|ban|block)( |$)/,
     /^اعمله بلوك( |$)/
   ] },
   { action: 'kick', res: [
-    /^(اطرد|اطرده|اطردها|اطردي|طرد|طرده|اخرج|اخرجه|اطلع|اطلعه|kick)( |$)/,
+    /^(اطرد|اطرده|اطردها|اطردي|طرد|طرده|اخرج|اخرجه|اطلع|اطلعه|شيله|شيلها|kick)( |$)/,
     /^بره( من الجروب)?$/,
     /^خليه بره( من الجروب)?$/,
     /^شيله?\s+من\s+الجروب( |$)/
@@ -245,7 +252,7 @@ const NL_PATTERNS = [
 ];
 
 // "شيله" can mean the message or the person, so it always asks first.
-const NL_AMBIGUOUS = [/^شيله?( |$)/, /^شيلو( |$)/];
+const NL_AMBIGUOUS = [/^شيلو( |$)/];
 const NL_QUESTION = /[؟?]|(^|\s)(ليه|ليش|ازاي|امتى|متى|مين|هل|معناها)(\s|$)/;
 
 function stripVocative(n, botUsername) {
@@ -274,11 +281,22 @@ function detectAdminIntent(text, botUsername) {
 
   const hits = [];
   for (const entry of NL_PATTERNS) {
-    if (entry.res.some((re) => re.test(n))) hits.push(entry.action);
+    for (const re of entry.res) {
+      const m = n.match(re);
+      if (m) { hits.push({ action: entry.action, len: m[0].length }); break; }
+    }
   }
   if (hits.length === 0) return null;
   if (hits.length > 1) return { ambiguous: true };
-  return { action: hits[0] };
+  // a duration after the name belongs to the action, not to the person
+  const DURATION_WORD = /^(ساعه|ساعة|ساعات|دقيقه|دقيقة|دقايق|دقائق|يوم|يومين|ايام|أيام|اسبوع|أسبوع|شهر|شهرين|ثانيه|ثانية|ثواني|ثوانى|\d+[smhd]?)$/;
+  const name = n.slice(hits[0].len)
+    .replace(/^(ده|دي|دا|دول|هو|هي|علي طول|على طول|من الجروب|بره من الجروب)\s*/g, '')
+    .split(/\s+/)
+    .filter((w) => w && !DURATION_WORD.test(w))
+    .join(' ')
+    .trim();
+  return { action: hits[0].action, name };
 }
 
 function parseCommand(text, botUsername) {
@@ -917,6 +935,10 @@ function who(user) {
 async function runAdminCommand(ctx) {
   const { chatId, msg, action, args, bot } = ctx;
 
+  // both bots are in the group; only the one that claims the message acts on it
+  const claim = await claimMessage(chatId, msg.message_id, 'admin');
+  if (claim !== 'admin') return;
+
   if (msg.chat.type === 'private') {
     await reply(chatId, msg.message_id, 'الأوامر دي بتشتغل في الجروبات بس.');
     return;
@@ -944,14 +966,27 @@ async function runAdminCommand(ctx) {
     return;
   }
 
-  // 3. what are we acting on
-  const target = msg.reply_to_message;
-  if (!target) {
-    await reply(chatId, msg.message_id, 'رد على الرسالة اللي عايز تعمل معاها كده، وبعدين ابعت الأمر.');
+  // 3. what are we acting on: the name he typed first, the reply as the fallback
+  const target = msg.reply_to_message || null;
+  let named = null;
+  if (!target && ctx.name) {
+    const found = await findMemberByName(chatId, ctx.name);
+    if (found && found.ambiguous) {
+      await reply(chatId, msg.message_id, 'فيه أكتر من واحد بالاسم ده: ' + found.ambiguous.join('، ') + '. اكتب الاسم كامل.');
+      return;
+    }
+    named = found || null;
+    if (!named) {
+      await reply(chatId, msg.message_id, 'مفيش حد بالاسم ده في الجروب.');
+      return;
+    }
+  }
+  if (!target && !named) {
+    await reply(chatId, msg.message_id, 'مين؟ اكتب اسمه بعد الأمر.');
     return;
   }
 
-  const targetUser = target.from;
+  const targetUser = target ? target.from : { id: named.id, first_name: named.name, is_bot: false };
   if (targetUser && targetUser.is_bot && targetUser.id === bot.id && action !== 'del') {
     await reply(chatId, msg.message_id, 'مش هعمل كده في نفسي 🙂');
     return;
@@ -978,6 +1013,9 @@ async function runAdminCommand(ctx) {
   let res;
   try {
     if (action === 'del') {
+      if (!target) {
+        return void (await reply(chatId, msg.message_id, 'امسح رسالة مين؟ اعمل ريبلاي على الرسالة نفسها.'));
+      }
       res = await tg('deleteMessage', { chat_id: chatId, message_id: target.message_id });
       if (res.ok) return void (await reply(chatId, msg.message_id, `اتمسحت رسالة ${who(targetUser)}`));
     } else if (action === 'pin') {
@@ -1017,6 +1055,13 @@ async function runAdminCommand(ctx) {
         until_date: until
       });
       if (res.ok) return void (await reply(chatId, msg.message_id, `اتكتم ${who(targetUser)} لمدة ${humanDuration(secs)}`));
+    } else if (action === 'warn') {
+      const key = 'warn:' + chatId + ':' + targetUser.id;
+      let count = 0;
+      try { count = Number(await HISTORY_KV.get(key) || 0) || 0; } catch (e) { count = 0; }
+      count += 1;
+      try { await HISTORY_KV.put(key, String(count), { expirationTtl: 60 * 60 * 24 * 180 }); } catch (e) { /* ignore */ }
+      return void (await reply(chatId, msg.message_id, 'تحذير رقم ' + count + ' لـ' + who(targetUser) + '. لو كمل، هيتشال من الجروب.'));
     } else if (action === 'unmute') {
       res = await tg('restrictChatMember', {
         chat_id: chatId,
@@ -1277,6 +1322,64 @@ function nameTarget(chatId, n) {
   if (/^(حلو|حلوه|قمر|جميل|جميله|عسل|بت|بنت|عم|باشا|راجل|ست|كلب|حيوان|صاحبي)$/.test(token)) return null;
   const hit = recentList(chatId).find((r) => r.fromName && (r.fromName === token || r.fromName.startsWith(token)));
   return hit ? hit.fromId : null;
+}
+
+function normName(x) {
+  return normalizeArabic(String(x || ''))
+    .replace(/^ال/, '')
+    .replace(/[^\w\u0621-\u064A\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function noteMember(chatId, msg) {
+  const from = msg && msg.from;
+  if (!from || from.is_bot || !kvReady()) return;
+  try {
+    const raw = await HISTORY_KV.get('mem:' + chatId);
+    const arr = raw ? JSON.parse(raw) : [];
+    const list = Array.isArray(arr) ? arr : [];
+    const rec = { id: from.id, name: from.first_name || '', username: from.username || '' };
+    const at = list.findIndex((u) => u && u.id === from.id);
+    if (at >= 0) list[at] = rec; else list.push(rec);
+    while (list.length > 200) list.shift();
+    await HISTORY_KV.put('mem:' + chatId, JSON.stringify(list), { expirationTtl: 60 * 60 * 24 * 365 });
+  } catch (e) { /* ignore */ }
+}
+
+function nameMatches(want, member) {
+  const w = normName(want).replace(/^@/, '');
+  if (!w) return false;
+  const uname = String(member.username || '').toLowerCase();
+  if (uname && uname === String(want).toLowerCase().replace(/^@/, '')) return true;
+  const n = normName(member.name);
+  if (!n) return false;
+  if (n === w) return true;
+  const tokens = n.split(' ');
+  if (tokens.includes(w)) return true;
+  return n.startsWith(w + ' ');
+}
+
+async function findMemberByName(chatId, want) {
+  const idx = new Map();
+  if (kvReady()) {
+    try {
+      const raw = await HISTORY_KV.get('mem:' + chatId);
+      const list = raw ? JSON.parse(raw) : [];
+      for (const u of (Array.isArray(list) ? list : [])) if (u && u.id) idx.set(u.id, u);
+    } catch (e) { /* ignore */ }
+  }
+  for (const r of recentList(chatId)) {
+    if (r && r.fromId && r.fromName && !idx.has(r.fromId)) idx.set(r.fromId, { id: r.fromId, name: r.fromName, username: r.fromUsername || '' });
+  }
+  const hits = [];
+  for (const u of idx.values()) {
+    if (u.id === GUARD_TARGET_ID) continue;
+    if (nameMatches(want, u)) hits.push(u);
+  }
+  if (!hits.length) return null;
+  if (hits.length === 1) return { id: hits[0].id, name: hits[0].name };
+  return { ambiguous: hits.slice(0, 5).map((u) => u.name) };
 }
 
 function targetHasReplied(chatId, targetId, senderId) {
@@ -2760,6 +2863,19 @@ async function handleUpdate(update) {
       return;
     }
     if (text) await appendTalk(chatId, { n: msg.from.first_name || '', t: text, r: 'user' });
+    if (text) await noteMember(chatId, msg);
+    // his admin commands work from this bot too
+    if (text && msg.from.id === GUARD_TARGET_ID) {
+      const adminIntent = detectAdminIntent(text, bot.username);
+      if (adminIntent && adminIntent.ambiguous) {
+        await reply(chatId, msg.message_id, 'أمسح الرسالة دي ولا أطرد اللي كتبها؟ اكتبها واضحة.');
+        return;
+      }
+      if (adminIntent && adminIntent.action) {
+        await runAdminCommand({ chatId, msg, action: adminIntent.action, args: text, name: adminIntent.name, bot });
+        return;
+      }
+    }
     // a message addressed to the son is the son's, even though it reaches this bot too
     if (text && addressedToOtherBot(msg, text, bot)) return;
     if (msg.from.id === GUARD_TARGET_ID && EXCHANGE_TRIGGER.test(normalizeArabic(text || ''))) {
@@ -2810,15 +2926,15 @@ async function handleUpdate(update) {
     }
   }
 
-  // natural-language admin actions: only ever on a replied-to message, in a group
-  if (!isPrivate && msg.reply_to_message) {
+  // his admin commands in plain words: the name he typed, or the message he replied to
+  if (!isPrivate && msg.from.id === GUARD_TARGET_ID && text) {
     const intent = detectAdminIntent(text, bot.username);
     if (intent && intent.ambiguous) {
       await reply(chatId, msg.message_id, 'أمسح الرسالة دي ولا أطرد اللي كتبها؟ اكتبها واضحة.');
       return;
     }
     if (intent && intent.action) {
-      await runAdminCommand({ chatId, msg, action: intent.action, args: text, bot });
+      await runAdminCommand({ chatId, msg, action: intent.action, args: text, name: intent.name, bot });
       return;
     }
   }
@@ -2850,6 +2966,7 @@ async function handleUpdate(update) {
   if (!isPrivate) noteRecent(chatId, msg);
   if (!isPrivate) await noteGroupMessage(chatId);
   if (!isPrivate) noteGroupText(chatId, msg, text);
+  if (!isPrivate) await noteMember(chatId, msg);
   if (text) await appendTalk(chatId, { n: msg.from.first_name || '', t: text, r: 'user' });
   if (!isPrivate) await maybeAnimate(chatId, msg);
 
