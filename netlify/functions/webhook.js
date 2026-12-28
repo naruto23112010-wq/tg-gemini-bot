@@ -2695,6 +2695,11 @@ async function handleUpdate(update) {
 
     if (!isPrivate) ambientFor(chatId).lastWasUnprompted = false;
     await reply(chatId, msg.message_id, said);
+    if (kvReady()) {
+      try {
+        await HISTORY_KV.put('diag:son', JSON.stringify({ at: Date.now(), chat: chatId, model: workingModel, text: said.slice(0, 400), user: clean.slice(0, 120) }), { expirationTtl: 3600 });
+      } catch (e) { /* ignore */ }
+    }
     if (!isPrivate) await maybeBanter(chatId, msg, said, bot);
     await maybeSticker(chatId, msg.message_id, said);
     return;
